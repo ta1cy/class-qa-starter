@@ -135,6 +135,7 @@ async def create_question(class_id: str, body: CreateQuestionIn, request: Reques
         "choices": body.choices,
         "is_active": True,
         "id": q_id,
+        "created_at": time.time()
     }
     questions[q_id] = q
     # notify room
@@ -148,7 +149,11 @@ async def submit_answer(q_id: str, body: SubmitAnswerIn):
     q = questions[q_id]
     if not q["is_active"]:
         return JSONResponse({"error": "question closed"}, status_code=400)
-    answers[q_id].append({"user_id": body.user_id, "payload": body.payload})
+    answers[q_id].append({
+        "user_id": body.user_id,
+        "payload": body.payload,
+        "answered_at": time.time()
+    })
     # push partial aggregate for mcq
     if q["type"] == "mcq":
         agg = mcq_aggregate(q_id)
@@ -168,6 +173,12 @@ async def close_question(q_id: str, request: Request):
     await broadcast_async(q["class_id"], "question:closed", {"q_id": q_id})
     return {"ok": True}
 
+@app.get("/v1/users/{user_id}")
+async def get_user(user_id: str):
+    if user_id not in users:
+        return JSONResponse({"error": "user not found"}, status_code=404)
+    return users[user_id]
+
 @app.get("/v1/questions/{q_id}/results")
 async def get_results(q_id: str):
     if q_id not in questions:
@@ -176,8 +187,8 @@ async def get_results(q_id: str):
     if q["type"] == "mcq":
         return {"type": "mcq", "counts": mcq_aggregate(q_id), "total": len(answers[q_id])}
     else:
-        # return last 30 short answers (for demo)
-        return {"type": "short", "samples": answers[q_id][-30:], "total": len(answers[q_id])}
+        # return first 30 short answers (for demo)
+        return {"type": "short", "samples": answers[q_id][:30], "total": len(answers[q_id])}
 
 # ----------------- WebSocket for realtime -----------------
 @app.websocket("/ws/{class_id}")

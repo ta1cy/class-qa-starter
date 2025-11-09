@@ -12,6 +12,8 @@
     .answer-item:last-child { border-bottom: none; }
     .student-name { font-weight: 600; width: 150px; flex-shrink: 0; }
     .answer-text { flex: 1; }
+    .answer-content { flex: 1; display: flex; flex-direction: column; }
+    .answer-duration { color: #666; font-size: 12px; margin-top: 4px; }
     input, select, button, textarea { font-size: 16px; padding: 8px; margin: 4px 0; width: 100%; }
     .row { display: flex; gap: 12px; }
     .row > * { flex: 1; }
@@ -71,6 +73,20 @@
   </div>
 
   <script>
+    function formatDuration(seconds) {
+      if (seconds < 60) {
+        return `${Math.round(seconds)}s`;
+      } else if (seconds < 3600) {
+        const mins = Math.floor(seconds / 60);
+        const secs = Math.round(seconds % 60);
+        return `${mins}m ${secs}s`;
+      } else {
+        const hours = Math.floor(seconds / 3600);
+        const mins = Math.floor((seconds % 3600) / 60);
+        return `${hours}h ${mins}m`;
+      }
+    }
+
     const api = (path, opts={}) => fetch(path, opts).then(r => r.json());
     let classId = null;
     let teacherId = null;
@@ -122,8 +138,8 @@
                 }
               }
 
-              // Render all answers with student names
-              res.samples.forEach(answer => {
+              // Render all answers with student names in chronological order (earliest first)
+              [...res.samples].reverse().forEach(answer => {
                 const item = document.createElement("div");
                 item.className = "answer-item";
                 
@@ -136,8 +152,18 @@
                 answerDiv.className = "answer-text";
                 answerDiv.textContent = answer.payload;
                 
+                const durationDiv = document.createElement("div");
+                durationDiv.className = "answer-duration";
+                const duration = answer.answered_at - activeQ.created_at;
+                durationDiv.textContent = formatDuration(duration);
+                
+                const contentWrap = document.createElement("div");
+                contentWrap.className = "answer-content";
+                contentWrap.appendChild(answerDiv);
+                contentWrap.appendChild(durationDiv);
+                
                 item.appendChild(nameDiv);
-                item.appendChild(answerDiv);
+                item.appendChild(contentWrap);
                 list.appendChild(item);
               });
 
