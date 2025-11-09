@@ -138,8 +138,8 @@
                 }
               }
 
-              // Render all answers with student names in chronological order (earliest first)
-              [...res.samples].reverse().forEach(answer => {
+              // Render all answers with student names (already in chronological order)
+              res.samples.forEach(answer => {
                 const item = document.createElement("div");
                 item.className = "answer-item";
                 
