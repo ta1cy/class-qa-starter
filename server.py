@@ -2,7 +2,7 @@
 # Run: 1) pip install fastapi uvicorn "python-multipart"  2) python server.py
 # Open: http://127.0.0.1:8000/static/teacher.html  and  http://127.0.0.1:8000/static/student.html
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, Depends
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -29,12 +29,17 @@ app.add_middleware(
 # Mount static client files
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
-# ----------------- In-memory stores (MVP) -----------------
-users: Dict[str, Dict[str, Any]] = {}                 # user_id -> {name, role, email?, student_id?}
-classes: Dict[str, Dict[str, Any]] = {}               # class_id -> {name, teacher_id, join_code}
-enrollments: DefaultDict[str, set] = defaultdict(set) # class_id -> set(user_id)
-questions: Dict[str, Dict[str, Any]] = {}             # q_id -> {class_id, teacher_id, type, text, choices, is_active}
-answers: DefaultDict[str, List[Dict[str, Any]]] = defaultdict(list)  # q_id -> list of {user_id, payload}
+# ----------------- Database setup -----------------
+from database import SessionLocal, User, Class, Enrollment, Question, Answer
+import json
+
+# Dependency to get DB session
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 # active WebSocket connections per class
 ws_rooms: DefaultDict[str, List[WebSocket]] = defaultdict(list)
@@ -97,113 +102,229 @@ def mcq_aggregate(q_id: str):
 
 # ----------------- Routes -----------------
 @app.post("/v1/classes")
-async def create_class(body: CreateClassIn):
+async def create_class(body: CreateClassIn, db: SessionLocal = Depends(get_db)):
     teacher_id = str(uuid.uuid4())
-    user = {"name": body.teacher_name, "role": "teacher"}
-    users[teacher_id] = user
-
+    
+    # Create teacher user
+    user = User(
+        id=teacher_id,
+        name=body.teacher_name,
+        role="teacher"
+    )
+    db.add(user)
+    
+    # Create class
     class_id = str(uuid.uuid4())[:8]
     join_code = class_id[-6:]  # simple join code
-    classes[class_id] = {"name": body.name, "teacher_id": teacher_id, "join_code": join_code}
-
-    enrollments[class_id].add(teacher_id)
+    class_ = Class(
+        id=class_id,
+        name=body.name,
+        teacher_id=teacher_id,
+        join_code=join_code
+    )
+    db.add(class_)
+    
+    # Create enrollment
+    enrollment = Enrollment(
+        class_id=class_id,
+        user_id=teacher_id
+    )
+    db.add(enrollment)
+    
+    db.commit()
     return {"class_id": class_id, "join_code": join_code, "teacher_id": teacher_id}
 
 @app.post("/v1/classes/{class_id}/join")
-async def join_class(class_id: str, body: JoinClassIn):
-    if class_id not in classes:
+async def join_class(class_id: str, body: JoinClassIn, db: SessionLocal = Depends(get_db)):
+    # Check if class exists
+    class_ = db.query(Class).filter(Class.id == class_id).first()
+    if not class_:
         return JSONResponse({"error": "class not found"}, status_code=404)
+    
+    # Create student user
     user_id = str(uuid.uuid4())
-    users[user_id] = {"name": body.name, "role": "student", "student_id": body.student_id}
-    enrollments[class_id].add(user_id)
+    user = User(
+        id=user_id,
+        name=body.name,
+        role="student",
+        student_id=body.student_id
+    )
+    db.add(user)
+    
+    # Create enrollment
+    enrollment = Enrollment(
+        class_id=class_id,
+        user_id=user_id
+    )
+    db.add(enrollment)
+    
+    db.commit()
     return {"user_id": user_id, "class_id": class_id}
 
 @app.post("/v1/classes/{class_id}/questions")
-async def create_question(class_id: str, body: CreateQuestionIn, request: Request):
-    if class_id not in classes:
+async def create_question(class_id: str, body: CreateQuestionIn, request: Request, db: SessionLocal = Depends(get_db)):
+    # Check if class exists
+    class_ = db.query(Class).filter(Class.id == class_id).first()
+    if not class_:
         return JSONResponse({"error": "class not found"}, status_code=404)
+    
     # Treat request header X-User-Id as teacher (MVP auth)
     teacher_id = request.headers.get("x-user-id", "")
-    if not teacher_id or users.get(teacher_id, {}).get("role") != "teacher":
+    teacher = db.query(User).filter(User.id == teacher_id, User.role == "teacher").first()
+    if not teacher:
         return JSONResponse({"error": "teacher auth required via X-User-Id"}, status_code=401)
+    
     q_id = str(uuid.uuid4())[:8]
+    question = Question(
+        id=q_id,
+        class_id=class_id,
+        teacher_id=teacher_id,
+        type=body.type,
+        text=body.text,
+        choices=json.dumps(body.choices) if body.choices else None,
+        is_active=True,
+        created_at=time.time()
+    )
+    db.add(question)
+    db.commit()
+    db.refresh(question)
+    
+    # Prepare response data
     q = {
-        "class_id": class_id,
-        "teacher_id": teacher_id,
-        "type": body.type,
-        "text": body.text,
-        "choices": body.choices,
-        "is_active": True,
-        "id": q_id,
-        "created_at": time.time()
+        "id": question.id,
+        "class_id": question.class_id,
+        "teacher_id": question.teacher_id,
+        "type": question.type,
+        "text": question.text,
+        "choices": json.loads(question.choices) if question.choices else [],
+        "is_active": question.is_active,
+        "created_at": question.created_at
     }
-    questions[q_id] = q
+    
     # notify room
     await broadcast_async(class_id, "question:new", q)
     return q
 
 @app.post("/v1/questions/{q_id}/answers")
-async def submit_answer(q_id: str, body: SubmitAnswerIn):
-    if q_id not in questions:
+async def submit_answer(q_id: str, body: SubmitAnswerIn, db: SessionLocal = Depends(get_db)):
+    question = db.query(Question).filter(Question.id == q_id).first()
+    if not question:
         return JSONResponse({"error": "question not found"}, status_code=404)
-    q = questions[q_id]
-    if not q["is_active"]:
+    if not question.is_active:
         return JSONResponse({"error": "question closed"}, status_code=400)
-    answers[q_id].append({
-        "user_id": body.user_id,
-        "payload": body.payload,
-        "answered_at": time.time()
-    })
+    
+    answer = Answer(
+        question_id=q_id,
+        user_id=body.user_id,
+        payload=str(body.payload),
+        answered_at=time.time()
+    )
+    db.add(answer)
+    db.commit()
+    
     # push partial aggregate for mcq
-    if q["type"] == "mcq":
-        agg = mcq_aggregate(q_id)
-        await broadcast_async(q["class_id"], "results:update", {"q_id": q_id, "counts": agg})
+    if question.type == "mcq":
+        answers = db.query(Answer).filter(Answer.question_id == q_id).all()
+        counts = {}
+        choices = json.loads(question.choices) if question.choices else []
+        for choice in choices:
+            counts[choice] = 0
+        for a in answers:
+            if a.payload in counts:
+                counts[a.payload] += 1
+        await broadcast_async(question.class_id, "results:update", {"q_id": q_id, "counts": counts})
+    
     return {"ok": True}
 
 @app.post("/v1/questions/{q_id}/close")
-async def close_question(q_id: str, request: Request):
-    if q_id not in questions:
+async def close_question(q_id: str, request: Request, db: SessionLocal = Depends(get_db)):
+    question = db.query(Question).filter(Question.id == q_id).first()
+    if not question:
         return JSONResponse({"error": "question not found"}, status_code=404)
-    q = questions[q_id]
+    
     # auth check
     teacher_id = request.headers.get("x-user-id", "")
-    if teacher_id != q["teacher_id"]:
+    if teacher_id != question.teacher_id:
         return JSONResponse({"error": "only teacher can close"}, status_code=401)
-    q["is_active"] = False
-    await broadcast_async(q["class_id"], "question:closed", {"q_id": q_id})
+    
+    question.is_active = False
+    db.commit()
+    
+    await broadcast_async(question.class_id, "question:closed", {"q_id": q_id})
     return {"ok": True}
 
 @app.get("/v1/users/{user_id}")
-async def get_user(user_id: str):
-    if user_id not in users:
+async def get_user(user_id: str, db: SessionLocal = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
         return JSONResponse({"error": "user not found"}, status_code=404)
-    return users[user_id]
+    return {
+        "id": user.id,
+        "name": user.name,
+        "role": user.role,
+        "student_id": user.student_id
+    }
 
 @app.get("/v1/questions")
-async def list_questions():
+async def list_questions(db: SessionLocal = Depends(get_db)):
     """List all questions"""
-    return [
-        {**q, "id": q_id}
-        for q_id, q in questions.items()
-    ]
+    questions = db.query(Question).all()
+    return [{
+        "id": q.id,
+        "class_id": q.class_id,
+        "teacher_id": q.teacher_id,
+        "type": q.type,
+        "text": q.text,
+        "choices": json.loads(q.choices) if q.choices else [],
+        "is_active": q.is_active,
+        "created_at": q.created_at
+    } for q in questions]
 
 @app.get("/v1/questions/{q_id}")
-async def get_question(q_id: str):
+async def get_question(q_id: str, db: SessionLocal = Depends(get_db)):
     """Get a specific question's details"""
-    if q_id not in questions:
+    question = db.query(Question).filter(Question.id == q_id).first()
+    if not question:
         return JSONResponse({"error": "question not found"}, status_code=404)
-    return {**questions[q_id], "id": q_id}
+    return {
+        "id": question.id,
+        "class_id": question.class_id,
+        "teacher_id": question.teacher_id,
+        "type": question.type,
+        "text": question.text,
+        "choices": json.loads(question.choices) if question.choices else [],
+        "is_active": question.is_active,
+        "created_at": question.created_at
+    }
 
 @app.get("/v1/questions/{q_id}/results")
-async def get_results(q_id: str):
-    if q_id not in questions:
+async def get_results(q_id: str, db: SessionLocal = Depends(get_db)):
+    question = db.query(Question).filter(Question.id == q_id).first()
+    if not question:
         return JSONResponse({"error": "question not found"}, status_code=404)
-    q = questions[q_id]
-    if q["type"] == "mcq":
-        return {"type": "mcq", "counts": mcq_aggregate(q_id), "total": len(answers[q_id])}
+    
+    answers = db.query(Answer).filter(Answer.question_id == q_id).all()
+    total = len(answers)
+    
+    if question.type == "mcq":
+        counts = {}
+        choices = json.loads(question.choices) if question.choices else []
+        for choice in choices:
+            counts[choice] = 0
+        for answer in answers:
+            if answer.payload in counts:
+                counts[answer.payload] += 1
+        return {"type": "mcq", "counts": counts, "total": total}
     else:
         # return first 30 short answers (for demo)
-        return {"type": "short", "samples": answers[q_id][:30], "total": len(answers[q_id])}
+        answer_data = []
+        for answer in answers[:30]:
+            answer_data.append({
+                "user_id": answer.user_id,
+                "payload": answer.payload,
+                "answered_at": answer.answered_at
+            })
+        return {"type": "short", "samples": answer_data, "total": total}
 
 # ----------------- WebSocket for realtime -----------------
 @app.websocket("/ws/{class_id}")
