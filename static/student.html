@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Student – Class Q&A</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    input, button, textarea, select { font-size: 16px; padding: 8px; margin: 4px 0; width: 100%; }
+    .pill { display: inline-block; padding: 6px 10px; border-radius: 999px; background: #f2f2f2; margin-right: 8px; }
+    .choice { border: 1px solid #bbb; border-radius: 10px; padding: 10px; margin: 6px 0; cursor: pointer; }
+    .choice:hover { background: #f7f7f7; }
+    .muted { color: #666; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Student</h1>
+
+  <div class="card">
+    <label class="pill">Join class</label>
+    <input id="classId" placeholder="Class ID" />
+    <input id="name" placeholder="Your name" />
+    <input id="sid" placeholder="Student ID (optional)" />
+    <button id="joinBtn">Join</button>
+    <div id="joinInfo" class="muted"></div>
+  </div>
+
+  <div class="card" id="liveQ" style="display:none;">
+    <div id="qText" style="font-weight:700;"></div>
+    <div id="mcqWrap"></div>
+    <div id="shortWrap" style="display:none;">
+      <textarea id="shortAns" rows="3" placeholder="Type your answer…"></textarea>
+      <button id="submitShort">Submit answer</button>
+    </div>
+    <div id="status" class="muted"></div>
+  </div>
+
+  <script>
+    const api = (path, opts={}) => fetch(path, opts).then(r => r.json());
+    let classId=null, userId=null, ws=null, activeQ=null;
+
+    function connectWS() {
+      ws = new WebSocket(`ws://${location.host}/ws/${classId}`);
+      ws.onmessage = (ev) => {
+        const {event, data} = JSON.parse(ev.data);
+        if (event === "question:new") {
+          activeQ = data;
+          document.getElementById("liveQ").style.display = "block";
+          document.getElementById("qText").textContent = data.text;
+          const wrap = document.getElementById("mcqWrap");
+          wrap.innerHTML = "";
+          document.getElementById("status").textContent = "";
+          if (data.type === "mcq") {
+            wrap.style.display = "block";
+            document.getElementById("shortWrap").style.display = "none";
+            data.choices.forEach(c => {
+              const btn = document.createElement("div");
+              btn.className = "choice";
+              btn.textContent = c;
+              btn.onclick = () => submitAnswer(c);
+              wrap.appendChild(btn);
+            });
+          } else {
+            wrap.style.display = "none";
+            document.getElementById("shortWrap").style.display = "block";
+          }
+        } else if (event === "question:closed") {
+          if (data.q_id === activeQ?.id) {
+            document.getElementById("status").textContent = "This question is closed.";
+            activeQ = null;
+          }
+        }
+      };
+    }
+
+    async function submitAnswer(payload) {
+      if (!activeQ) return;
+      const res = await api(`/v1/questions/${activeQ.id}/answers`, {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({user_id: userId, payload}),
+      });
+      if (res.error) alert(res.error);
+      else document.getElementById("status").textContent = "Submitted ✓";
+    }
+
+    document.getElementById("submitShort").onclick = () => {
+      const txt = document.getElementById("shortAns").value.trim();
+      if (txt) submitAnswer(txt);
+    };
+
+    document.getElementById("joinBtn").onclick = async () => {
+      classId = document.getElementById("classId").value.trim();
+      const name = document.getElementById("name").value.trim();
+      const student_id = document.getElementById("sid").value.trim();
+      const res = await api(`/v1/classes/${classId}/join`, {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({name, student_id})
+      });
+      if (res.error) { alert(res.error); return; }
+      userId = res.user_id;
+      document.getElementById("joinInfo").textContent = `Joined. Your user_id = ${userId}`;
+      connectWS();
+    };
+  </script>
+</body>
+</html>

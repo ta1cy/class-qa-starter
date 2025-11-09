@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Teacher – Class Q&A</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .answers-list { max-height: 400px; overflow-y: auto; border: 1px solid #eee; border-radius: 8px; margin-top: 12px; }
+    .answer-item { display: flex; padding: 12px; border-bottom: 1px solid #eee; }
+    .answer-item:last-child { border-bottom: none; }
+    .student-name { font-weight: 600; width: 150px; flex-shrink: 0; }
+    .answer-text { flex: 1; }
+    input, select, button, textarea { font-size: 16px; padding: 8px; margin: 4px 0; width: 100%; }
+    .row { display: flex; gap: 12px; }
+    .row > * { flex: 1; }
+    .pill { display: inline-block; padding: 6px 10px; border-radius: 999px; background: #f2f2f2; margin-right: 8px; }
+    .bars { display: grid; gap: 8px; }
+    .bar { background: #f5f5f5; border-radius: 8px; overflow: hidden; }
+    .bar > div { height: 20px; background: #e0e0e0; }
+    .muted { color: #666; font-size: 14px; }
+    .h { font-weight: 700; }
+    .small { font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Teacher Dashboard</h1>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label class="h">Class name</label>
+        <input id="className" placeholder="EE 113 – Section A"/>
+      </div>
+      <div>
+        <label class="h">Your name</label>
+        <input id="teacherName" placeholder="Prof. Kim"/>
+      </div>
+    </div>
+    <button id="createClassBtn">Create class</button>
+    <div id="classInfo" class="muted"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label class="h">Question type</label>
+        <select id="qType">
+          <option value="mcq">Multiple choice</option>
+          <option value="short">Short answer</option>
+        </select>
+      </div>
+      <div>
+        <label class="h">Choices (comma-separated, for MCQ)</label>
+        <input id="qChoices" placeholder="A,B,C,D" />
+      </div>
+    </div>
+    <label class="h">Question text</label>
+    <textarea id="qText" rows="3" placeholder="What is the Nyquist rate for a signal with max freq f_max?"></textarea>
+    <button id="sendQBtn" disabled>Send question</button>
+    <button id="closeQBtn" disabled>Close active question</button>
+    <div id="liveStatus" class="muted"></div>
+  </div>
+
+  <div class="card">
+    <div class="h">Live MCQ Results</div>
+    <div id="results" class="bars"></div>
+    <div class="small muted" id="totals"></div>
+    <div id="closedAnswers" class="card" style="margin-top:12px; display:none;"></div>
+  </div>
+
+  <script>
+    const api = (path, opts={}) => fetch(path, opts).then(r => r.json());
+    let classId = null;
+    let teacherId = null;
+    let activeQ = null;
+    let ws = null;
+    // Keep track of users for displaying names
+    const users = {};
+
+    function connectWS() {
+      if (!classId) return;
+      ws = new WebSocket(`ws://${location.host}/ws/${classId}`);
+      ws.onmessage = async (ev) => {
+        const {event, data} = JSON.parse(ev.data);
+        if (event === "question:new") {
+          activeQ = data;
+          document.getElementById("liveStatus").textContent = `Active question: ${data.text}`;
+          if (data.type === "mcq") renderBars(data.choices.map(c => [c, 0]));
+          document.getElementById("closeQBtn").disabled = false;
+        } else if (event === "results:update" && data.q_id === activeQ?.id) {
+          const counts = data.counts;
+          renderBars(Object.entries(counts));
+          const total = Object.values(counts).reduce((a,b)=>a+b,0);
+          document.getElementById("totals").textContent = `Responses: ${total}`;
+        } else if (event === "question:closed") {
+          try {
+            const res = await api(`/v1/questions/${data.q_id}/results`);
+            document.getElementById("liveStatus").textContent = "Question closed.";
+            document.getElementById("closeQBtn").disabled = true;
+            
+            if (res.type === "mcq") {
+              renderBars(Object.entries(res.counts));
+              document.getElementById("totals").textContent = `Final responses: ${res.total}`;
+              document.getElementById("closedAnswers").style.display = "none";
+            } else if (res.type === "short") {
+              const wrap = document.getElementById("closedAnswers");
+              wrap.style.display = "block";
+              wrap.innerHTML = "<div class=\"h\">Short answers</div><div class=\"answers-list\"></div>";
+              const list = wrap.querySelector(".answers-list");
+              
+              // Update the users cache if needed
+              for (const answer of res.samples) {
+                if (answer.user_id && !users[answer.user_id]) {
+                  try {
+                    const userRes = await api(`/v1/users/${answer.user_id}`);
+                    if (userRes) users[answer.user_id] = userRes;
+                  } catch (err) {
+                    console.warn("Failed to fetch user info:", err);
+                  }
+                }
+              }
+
+              // Render all answers with student names
+              res.samples.forEach(answer => {
+                const item = document.createElement("div");
+                item.className = "answer-item";
+                
+                const nameDiv = document.createElement("div");
+                nameDiv.className = "student-name";
+                const user = users[answer.user_id];
+                nameDiv.textContent = user ? user.name : "Anonymous";
+                
+                const answerDiv = document.createElement("div");
+                answerDiv.className = "answer-text";
+                answerDiv.textContent = answer.payload;
+                
+                item.appendChild(nameDiv);
+                item.appendChild(answerDiv);
+                list.appendChild(item);
+              });
+
+              document.getElementById("results").innerHTML = "";
+              document.getElementById("totals").textContent = `Final responses: ${res.total}`;
+            }
+            
+            if (activeQ?.id === data.q_id) activeQ = null;
+          } catch (err) {
+            console.error("Failed to fetch results:", err);
+          }
+        }
+      };
+    }
+
+    function renderBars(entries) {
+      const wrap = document.getElementById("results");
+      wrap.innerHTML = "";
+      const total = entries.reduce((a, [,v]) => a + v, 0) || 1;
+      entries.forEach(([label, v]) => {
+        const pct = Math.round(100 * v / total);
+        const row = document.createElement("div");
+        row.className = "bar";
+        const fill = document.createElement("div");
+        fill.style.width = pct + "%";
+        fill.title = `${label}: ${v}`;
+        row.appendChild(fill);
+        const cap = document.createElement("div");
+        cap.className = "small muted";
+        cap.textContent = `${label} – ${v} (${pct}%)`;
+        wrap.appendChild(row);
+        wrap.appendChild(cap);
+      });
+    }
+
+    document.getElementById("createClassBtn").onclick = async () => {
+      const name = document.getElementById("className").value.trim();
+      const tname = document.getElementById("teacherName").value.trim();
+      const res = await api("/v1/classes", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name, teacher_name: tname})});
+      classId = res.class_id; teacherId = res.teacher_id;
+      document.getElementById("classInfo").textContent = `Class ID: ${classId}  ·  Join code: ${res.join_code}`;
+      connectWS();
+      document.getElementById("sendQBtn").disabled = false;
+    };
+
+    document.getElementById("sendQBtn").onclick = async () => {
+      const type = document.getElementById("qType").value;
+      const text = document.getElementById("qText").value.trim();
+      const choices = document.getElementById("qChoices").value.split(",").map(s=>s.trim()).filter(Boolean);
+      const res = await api(`/v1/classes/${classId}/questions`, {
+        method: "POST",
+        headers: {"Content-Type":"application/json", "X-User-Id": teacherId},
+        body: JSON.stringify({type, text, choices}),
+      });
+      if (res.error) alert(res.error);
+    };
+
+    document.getElementById("closeQBtn").onclick = async () => {
+      if (!activeQ) return;
+      const res = await api(`/v1/questions/${activeQ.id}/close`, {
+        method: "POST",
+        headers: {"X-User-Id": teacherId},
+      });
+      if (res.error) alert(res.error);
+    };
+  </script>
+</body>
+</html>

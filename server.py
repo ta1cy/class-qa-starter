@@ -1,0 +1,263 @@
+# FastAPI classroom Q&A (minimal starter)
+# Run: 1) pip install fastapi uvicorn "python-multipart"  2) python server.py
+# Open: http://127.0.0.1:8000/static/teacher.html  and  http://127.0.0.1:8000/static/student.html
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+import uuid
+from typing import Dict, List, Any, DefaultDict
+from collections import defaultdict
+import subprocess
+import os
+import signal
+import time
+import getpass
+
+app = FastAPI(title="Class Q&A Starter")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount static client files
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+# ----------------- In-memory stores (MVP) -----------------
+users: Dict[str, Dict[str, Any]] = {}                 # user_id -> {name, role, email?, student_id?}
+classes: Dict[str, Dict[str, Any]] = {}               # class_id -> {name, teacher_id, join_code}
+enrollments: DefaultDict[str, set] = defaultdict(set) # class_id -> set(user_id)
+questions: Dict[str, Dict[str, Any]] = {}             # q_id -> {class_id, teacher_id, type, text, choices, is_active}
+answers: DefaultDict[str, List[Dict[str, Any]]] = defaultdict(list)  # q_id -> list of {user_id, payload}
+
+# active WebSocket connections per class
+ws_rooms: DefaultDict[str, List[WebSocket]] = defaultdict(list)
+
+# ----------------- Models -----------------
+class CreateClassIn(BaseModel):
+    name: str
+    teacher_name: str
+
+class JoinClassIn(BaseModel):
+    name: str
+    student_id: str = ""
+
+class CreateQuestionIn(BaseModel):
+    type: str  # "mcq" | "short"
+    text: str
+    choices: List[str] = []  # if mcq
+
+class SubmitAnswerIn(BaseModel):
+    user_id: str
+    payload: Any
+
+# ----------------- Helpers -----------------
+def broadcast(class_id: str, event: str, data: Any):
+    dead = []
+    for ws in ws_rooms[class_id]:
+        try:
+            import json as _json
+            msg = _json.dumps({"event": event, "data": data})
+            # send_text is awaitable; but we're in sync context -> schedule via background?
+            # For simplicity, we use a quick workaround: spawn tasks via loop. Keep it simple for MVP with try/except.
+            # In FastAPI, we must await - so we collect coroutines and run later.
+        except RuntimeError:
+            pass
+    # NOTE: actual broadcast is done in async version below
+
+import asyncio, json
+
+async def broadcast_async(class_id: str, event: str, data: Any):
+    msg = json.dumps({"event": event, "data": data})
+    alive = []
+    for ws in ws_rooms[class_id]:
+        try:
+            await ws.send_text(msg)
+            alive.append(ws)
+        except Exception:
+            # drop broken connection
+            pass
+    ws_rooms[class_id] = alive
+
+def mcq_aggregate(q_id: str):
+    q = questions[q_id]
+    labels = q.get("choices", [])
+    counts = {label: 0 for label in labels}
+    for a in answers[q_id]:
+        v = a.get("payload")
+        if isinstance(v, str) and v in counts:
+            counts[v] += 1
+    return counts
+
+# ----------------- Routes -----------------
+@app.post("/v1/classes")
+async def create_class(body: CreateClassIn):
+    teacher_id = str(uuid.uuid4())
+    user = {"name": body.teacher_name, "role": "teacher"}
+    users[teacher_id] = user
+
+    class_id = str(uuid.uuid4())[:8]
+    join_code = class_id[-6:]  # simple join code
+    classes[class_id] = {"name": body.name, "teacher_id": teacher_id, "join_code": join_code}
+
+    enrollments[class_id].add(teacher_id)
+    return {"class_id": class_id, "join_code": join_code, "teacher_id": teacher_id}
+
+@app.post("/v1/classes/{class_id}/join")
+async def join_class(class_id: str, body: JoinClassIn):
+    if class_id not in classes:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    user_id = str(uuid.uuid4())
+    users[user_id] = {"name": body.name, "role": "student", "student_id": body.student_id}
+    enrollments[class_id].add(user_id)
+    return {"user_id": user_id, "class_id": class_id}
+
+@app.post("/v1/classes/{class_id}/questions")
+async def create_question(class_id: str, body: CreateQuestionIn, request: Request):
+    if class_id not in classes:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    # Treat request header X-User-Id as teacher (MVP auth)
+    teacher_id = request.headers.get("x-user-id", "")
+    if not teacher_id or users.get(teacher_id, {}).get("role") != "teacher":
+        return JSONResponse({"error": "teacher auth required via X-User-Id"}, status_code=401)
+    q_id = str(uuid.uuid4())[:8]
+    q = {
+        "class_id": class_id,
+        "teacher_id": teacher_id,
+        "type": body.type,
+        "text": body.text,
+        "choices": body.choices,
+        "is_active": True,
+        "id": q_id,
+    }
+    questions[q_id] = q
+    # notify room
+    await broadcast_async(class_id, "question:new", q)
+    return q
+
+@app.post("/v1/questions/{q_id}/answers")
+async def submit_answer(q_id: str, body: SubmitAnswerIn):
+    if q_id not in questions:
+        return JSONResponse({"error": "question not found"}, status_code=404)
+    q = questions[q_id]
+    if not q["is_active"]:
+        return JSONResponse({"error": "question closed"}, status_code=400)
+    answers[q_id].append({"user_id": body.user_id, "payload": body.payload})
+    # push partial aggregate for mcq
+    if q["type"] == "mcq":
+        agg = mcq_aggregate(q_id)
+        await broadcast_async(q["class_id"], "results:update", {"q_id": q_id, "counts": agg})
+    return {"ok": True}
+
+@app.post("/v1/questions/{q_id}/close")
+async def close_question(q_id: str, request: Request):
+    if q_id not in questions:
+        return JSONResponse({"error": "question not found"}, status_code=404)
+    q = questions[q_id]
+    # auth check
+    teacher_id = request.headers.get("x-user-id", "")
+    if teacher_id != q["teacher_id"]:
+        return JSONResponse({"error": "only teacher can close"}, status_code=401)
+    q["is_active"] = False
+    await broadcast_async(q["class_id"], "question:closed", {"q_id": q_id})
+    return {"ok": True}
+
+@app.get("/v1/questions/{q_id}/results")
+async def get_results(q_id: str):
+    if q_id not in questions:
+        return JSONResponse({"error": "question not found"}, status_code=404)
+    q = questions[q_id]
+    if q["type"] == "mcq":
+        return {"type": "mcq", "counts": mcq_aggregate(q_id), "total": len(answers[q_id])}
+    else:
+        # return last 30 short answers (for demo)
+        return {"type": "short", "samples": answers[q_id][-30:], "total": len(answers[q_id])}
+
+# ----------------- WebSocket for realtime -----------------
+@app.websocket("/ws/{class_id}")
+async def ws_endpoint(websocket: WebSocket, class_id: str):
+    await websocket.accept()
+    ws_rooms[class_id].append(websocket)
+    try:
+        while True:
+            # Clients can send pings or ignore
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        # prune
+        try:
+            ws_rooms[class_id].remove(websocket)
+        except ValueError:
+            pass
+
+if __name__ == "__main__":
+    import uvicorn
+
+    # Attempt to free port 8000 if a previous dev server is still running.
+    # This is conservative: we only terminate processes owned by the current user
+    # whose command contains one of the known dev-server keywords to avoid killing system services.
+    def free_port(port: int = 8000, allowed_cmd_keywords=("python", "uvicorn", "node", "gunicorn")):
+        try:
+            # get PIDs listening on the port
+            out = subprocess.check_output(["lsof", "-t", "-sTCP:LISTEN", f"-iTCP:{port}"])
+        except subprocess.CalledProcessError:
+            # lsof returns non-zero when no process found
+            return []
+
+        pids = [p.strip() for p in out.decode().splitlines() if p.strip()]
+        killed = []
+        me = getpass.getuser()
+        for pid in pids:
+            try:
+                # get command and owner for the pid
+                cmd = subprocess.check_output(["ps", "-p", pid, "-o", "comm="]).decode().strip()
+                owner = subprocess.check_output(["ps", "-p", pid, "-o", "user="]).decode().strip()
+            except Exception:
+                continue
+
+            if owner != me:
+                # skip processes not owned by current user
+                continue
+
+            if not any(k in cmd.lower() for k in allowed_cmd_keywords):
+                # skip if the command doesn't look like a dev server
+                continue
+
+            try:
+                pid_int = int(pid)
+                print(f"Stopping process {pid_int} ({cmd}) listening on port {port}...")
+                os.kill(pid_int, signal.SIGTERM)
+                # wait briefly for graceful shutdown
+                for _ in range(10):
+                    time.sleep(0.2)
+                    # check if still exists
+                    try:
+                        os.kill(pid_int, 0)
+                    except OSError:
+                        pid_int = None
+                        break
+                if pid_int is not None:
+                    print(f"Process {pid} did not exit, sending SIGKILL...")
+                    os.kill(pid_int, signal.SIGKILL)
+                killed.append(pid)
+            except Exception as e:
+                print(f"Failed to stop pid {pid}: {e}")
+
+        return killed
+
+    try:
+        killed = free_port(8000)
+        if killed:
+            print("Freed port 8000 by stopping: ", ",".join(killed))
+    except FileNotFoundError:
+        # lsof/ps may not be available on some systems; ignore and continue
+        pass
+
+    uvicorn.run("server:app", host="127.0.0.1", port=8000, reload=True)
