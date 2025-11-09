@@ -179,6 +179,21 @@ async def get_user(user_id: str):
         return JSONResponse({"error": "user not found"}, status_code=404)
     return users[user_id]
 
+@app.get("/v1/questions")
+async def list_questions():
+    """List all questions"""
+    return [
+        {**q, "id": q_id}
+        for q_id, q in questions.items()
+    ]
+
+@app.get("/v1/questions/{q_id}")
+async def get_question(q_id: str):
+    """Get a specific question's details"""
+    if q_id not in questions:
+        return JSONResponse({"error": "question not found"}, status_code=404)
+    return {**questions[q_id], "id": q_id}
+
 @app.get("/v1/questions/{q_id}/results")
 async def get_results(q_id: str):
     if q_id not in questions:
