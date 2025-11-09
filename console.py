@@ -175,7 +175,7 @@ class QAConsole(cmd.Cmd):
                     return
             elif args[i] == "before" and i + 1 < len(args):
                 try:
-                    max_time = datetime.strptime(args[i + 1], "%Y-%m-%d %H:%M:%SS").timestamp()
+                    max_time = datetime.strptime(args[i + 1], "%Y-%m-%d %H:%M:%S").timestamp()
                     i += 2
                 except ValueError:
                     print("Invalid time format. Use YYYY-MM-DD HH:MM:SS")
@@ -195,8 +195,8 @@ class QAConsole(cmd.Cmd):
         return self.do_quit(arg)
 
     def emptyline(self):
-        """Do nothing on empty line"""
-        pass
+        """Do nothing on empty line (return False to avoid repeating last command)"""
+        return False
 
     def default(self, line):
         """Handle unknown commands"""
