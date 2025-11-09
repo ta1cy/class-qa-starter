@@ -2,9 +2,10 @@
 import requests
 import json
 from datetime import datetime
-import argparse
-import sys
 import textwrap
+import cmd
+import sys
+import readline  # For command history
 
 BASE_URL = "http://127.0.0.1:8000"
 
@@ -129,42 +130,82 @@ def search_answers(q_id=None, student_name=None, min_time=None, max_time=None):
     except Exception as e:
         print(f"Error searching answers: {e}")
 
-def main():
-    parser = argparse.ArgumentParser(description="Class Q&A Server Console")
-    subparsers = parser.add_subparsers(dest="command", help="Command to execute")
-    
-    # List questions command
-    subparsers.add_parser("list", help="List all questions")
-    
-    # View question command
-    view_parser = subparsers.add_parser("view", help="View a specific question and its answers")
-    view_parser.add_argument("question_id", help="ID of the question to view")
-    
-    # Search answers command
-    search_parser = subparsers.add_parser("search", help="Search answers with filters")
-    search_parser.add_argument("--question", "-q", help="Question ID to search within")
-    search_parser.add_argument("--student", "-s", help="Filter by student name (case-insensitive)")
-    search_parser.add_argument("--after", "-a", help="Show answers after timestamp (YYYY-MM-DD HH:MM:SS)")
-    search_parser.add_argument("--before", "-b", help="Show answers before timestamp (YYYY-MM-DD HH:MM:SS)")
-    
-    args = parser.parse_args()
-    
-    if args.command == "list":
+class QAConsole(cmd.Cmd):
+    intro = 'Welcome to the Class Q&A Console. Type help or ? to list commands.\n'
+    prompt = '(qa) '
+
+    def do_list(self, arg):
+        """List all questions"""
         list_questions()
-    elif args.command == "view":
-        view_question(args.question_id)
-    elif args.command == "search":
-        # Convert timestamp strings to unix timestamps
+
+    def do_view(self, arg):
+        """View a specific question and its answers.
+        Usage: view QUESTION_ID"""
+        if not arg:
+            print("Please provide a question ID")
+            return
+        view_question(arg)
+
+    def do_search(self, arg):
+        """Search answers with various filters.
+        Usage: search QUESTION_ID [student NAME] [after TIME] [before TIME]
+        Example: search abc123 student John after "2025-11-09 10:00:00"
+        """
+        args = arg.split()
+        if not args:
+            print("Please provide a question ID")
+            return
+
+        q_id = args[0]
+        student_name = None
         min_time = None
         max_time = None
-        if args.after:
-            min_time = datetime.strptime(args.after, "%Y-%m-%d %H:%M:%S").timestamp()
-        if args.before:
-            max_time = datetime.strptime(args.before, "%Y-%m-%d %H:%M:%S").timestamp()
-            
-        search_answers(args.question, args.student, min_time, max_time)
-    else:
-        parser.print_help()
+
+        i = 1
+        while i < len(args):
+            if args[i] == "student" and i + 1 < len(args):
+                student_name = args[i + 1]
+                i += 2
+            elif args[i] == "after" and i + 1 < len(args):
+                try:
+                    min_time = datetime.strptime(args[i + 1], "%Y-%m-%d %H:%M:%S").timestamp()
+                    i += 2
+                except ValueError:
+                    print("Invalid time format. Use YYYY-MM-DD HH:MM:SS")
+                    return
+            elif args[i] == "before" and i + 1 < len(args):
+                try:
+                    max_time = datetime.strptime(args[i + 1], "%Y-%m-%d %H:%M:%SS").timestamp()
+                    i += 2
+                except ValueError:
+                    print("Invalid time format. Use YYYY-MM-DD HH:MM:SS")
+                    return
+            else:
+                i += 1
+
+        search_answers(q_id, student_name, min_time, max_time)
+
+    def do_quit(self, arg):
+        """Exit the console"""
+        print("\nGoodbye!")
+        return True
+
+    def do_exit(self, arg):
+        """Exit the console"""
+        return self.do_quit(arg)
+
+    def emptyline(self):
+        """Do nothing on empty line"""
+        pass
+
+    def default(self, line):
+        """Handle unknown commands"""
+        print(f"Unknown command: {line}")
+        print("Type 'help' or '?' to see available commands")
 
 if __name__ == "__main__":
-    main()
+    try:
+        QAConsole().cmdloop()
+    except KeyboardInterrupt:
+        print("\nGoodbye!")
+        sys.exit(0)
