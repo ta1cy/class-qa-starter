@@ -149,18 +149,27 @@ def view_question(q_id):
             for choice, count in results["counts"].items():
                 pct = round(100 * count / results["total"]) if results["total"] else 0
                 print(f"{choice}: {count} ({pct}%)")
+            # Show sample answers with student names and timestamps
+            samples = results.get("samples", [])
+            if samples:
+                print("\nSample Answers (first 30):")
+                print("-" * 80)
+                for ans in samples:
+                    name = ans.get("user_name") or "Anonymous"
+                    duration = format_duration(ans["answered_at"] - question["created_at"])
+                    print(f"Student: {name}")
+                    print(f"Response time: {duration}")
+                    print(f"Choice: {ans['payload']}")
+                    print(f"Answered at: {format_timestamp(ans['answered_at'])}")
+                    print("-" * 80)
         else:
             print("\nAnswers:")
             print("-" * 80)
-            for answer in results["samples"]:
-                # Get student name
-                user = requests.get(f"{BASE_URL}/v1/users/{answer['user_id']}").json()
-                name = user.get("name", "Anonymous")
+            for answer in results.get("samples", []):
+                name = answer.get("user_name") or "Anonymous"
                 duration = format_duration(answer["answered_at"] - question["created_at"])
-                
                 print(f"Student: {name}")
                 print(f"Response time: {duration}")
-                # Wrap long answers for better readability
                 wrapped_answer = textwrap.fill(str(answer["payload"]), width=76, initial_indent="  ", subsequent_indent="  ")
                 print(f"Answer:\n{wrapped_answer}")
                 print("-" * 80)
@@ -179,8 +188,7 @@ def search_answers(q_id=None, student_name=None, min_time=None, max_time=None):
             # Filter and display answers
             filtered_answers = []
             for answer in results.get("samples", []):
-                user = requests.get(f"{BASE_URL}/v1/users/{answer['user_id']}").json()
-                name = user.get("name", "Anonymous")
+                name = answer.get("user_name") or "Anonymous"
                 
                 # Apply filters
                 if student_name and student_name.lower() not in name.lower():

@@ -430,8 +430,13 @@ async def get_results(q_id: str, db: Session = Depends(get_db)):
     question = db.query(Question).filter(Question.id == q_id).first()
     if not question:
         return JSONResponse({"error": "question not found"}, status_code=404)
-    
-    answers = db.query(Answer).filter(Answer.question_id == q_id).all()
+    # Order answers chronologically (oldest first) for consistent display
+    answers = (
+        db.query(Answer)
+        .filter(Answer.question_id == q_id)
+        .order_by(Answer.answered_at.asc())
+        .all()
+    )
     total = len(answers)
     
     if str(question.type).lower() == "mcq":
@@ -439,18 +444,29 @@ async def get_results(q_id: str, db: Session = Depends(get_db)):
         choices = json.loads(cast(str, question.choices)) if question.choices is not None else []
         for choice in choices:
             counts[choice] = 0
-        for answer in answers:
-            if answer.payload in counts:
-                counts[answer.payload] += 1
-        return {"type": "mcq", "counts": counts, "total": total}
+        # prepare samples (first 30) including student names
+        samples = []
+        for a in answers[:30]:
+            if a.payload in counts:
+                counts[a.payload] += 1
+            u = db.query(User).filter(User.id == a.user_id).first()
+            samples.append({
+                "user_id": a.user_id,
+                "user_name": (u.name if u else None),
+                "payload": a.payload,
+                "answered_at": a.answered_at,
+            })
+        return {"type": "mcq", "counts": counts, "samples": samples, "total": total}
     else:
-        # return first 30 short answers (for demo)
+        # return first 30 short answers (for demo), include student names
         answer_data = []
-        for answer in answers[:30]:
+        for a in answers[:30]:
+            u = db.query(User).filter(User.id == a.user_id).first()
             answer_data.append({
-                "user_id": answer.user_id,
-                "payload": answer.payload,
-                "answered_at": answer.answered_at
+                "user_id": a.user_id,
+                "user_name": (u.name if u else None),
+                "payload": a.payload,
+                "answered_at": a.answered_at,
             })
         return {"type": "short", "samples": answer_data, "total": total}
 

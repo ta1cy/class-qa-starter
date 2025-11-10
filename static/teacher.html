@@ -69,6 +69,10 @@
     <div class="h">Live MCQ Results</div>
     <div id="results" class="bars"></div>
     <div class="small muted" id="totals"></div>
+    <div id="mcqDetails" class="card" style="margin-top:12px; display:none;">
+      <div class="h">Individual Responses</div>
+      <div class="answers-list" id="mcqDetailsList"></div>
+    </div>
     <div id="closedAnswers" class="card" style="margin-top:12px; display:none;"></div>
   </div>
 
@@ -103,13 +107,32 @@
         if (event === "question:new") {
           activeQ = data;
           document.getElementById("liveStatus").textContent = `Active question: ${data.text}`;
-          if (data.type === "mcq") renderBars(data.choices.map(c => [c, 0]));
+          if (data.type === "mcq") {
+            renderBars(data.choices.map(c => [c, 0]));
+            // Show empty MCQ details section for live updates
+            const mcqDetails = document.getElementById("mcqDetails");
+            const mcqList = document.getElementById("mcqDetailsList");
+            mcqDetails.style.display = "block";
+            mcqList.innerHTML = "";
+          } else {
+            document.getElementById("mcqDetails").style.display = "none";
+          }
           document.getElementById("closeQBtn").disabled = false;
         } else if (event === "results:update" && data.q_id === activeQ?.id) {
           const counts = data.counts;
           renderBars(Object.entries(counts));
           const total = Object.values(counts).reduce((a,b)=>a+b,0);
           document.getElementById("totals").textContent = `Responses: ${total}`;
+          
+          // Fetch and display live individual MCQ responses
+          if (activeQ.type === "mcq") {
+            try {
+              const res = await api(`/v1/questions/${activeQ.id}/results`);
+              renderMCQDetails(res.samples || []);
+            } catch (err) {
+              console.warn("Failed to fetch live MCQ details:", err);
+            }
+          }
         } else if (event === "question:closed") {
           try {
             const res = await api(`/v1/questions/${data.q_id}/results`);
@@ -120,11 +143,17 @@
               renderBars(Object.entries(res.counts));
               document.getElementById("totals").textContent = `Final responses: ${res.total}`;
               document.getElementById("closedAnswers").style.display = "none";
+              
+              // Show final individual MCQ responses (already rendered live, just update)
+              renderMCQDetails(res.samples || []);
             } else if (res.type === "short") {
               const wrap = document.getElementById("closedAnswers");
               wrap.style.display = "block";
               wrap.innerHTML = "<div class=\"h\">Short answers</div><div class=\"answers-list\"></div>";
               const list = wrap.querySelector(".answers-list");
+              
+              // Hide MCQ details when showing short answers
+              document.getElementById("mcqDetails").style.display = "none";
               
               // Update the users cache if needed
               for (const answer of res.samples) {
@@ -146,7 +175,7 @@
                 const nameDiv = document.createElement("div");
                 nameDiv.className = "student-name";
                 const user = users[answer.user_id];
-                nameDiv.textContent = user ? user.name : "Anonymous";
+                nameDiv.textContent = user ? user.name : (answer.user_name || "Anonymous");
                 
                 const answerDiv = document.createElement("div");
                 answerDiv.className = "answer-text";
@@ -196,6 +225,51 @@
         cap.textContent = `${label} – ${v} (${pct}%)`;
         wrap.appendChild(row);
         wrap.appendChild(cap);
+      });
+    }
+
+    function renderMCQDetails(samples) {
+      const mcqDetails = document.getElementById("mcqDetails");
+      const mcqList = document.getElementById("mcqDetailsList");
+      mcqDetails.style.display = "block";
+      mcqList.innerHTML = "";
+      
+      samples.forEach(async (answer) => {
+        // Fetch user info if not cached
+        if (answer.user_id && !users[answer.user_id]) {
+          try {
+            const userRes = await api(`/v1/users/${answer.user_id}`);
+            if (userRes) users[answer.user_id] = userRes;
+          } catch (err) {
+            console.warn("Failed to fetch user info:", err);
+          }
+        }
+        
+        const item = document.createElement("div");
+        item.className = "answer-item";
+        
+        const nameDiv = document.createElement("div");
+        nameDiv.className = "student-name";
+        const user = users[answer.user_id];
+        nameDiv.textContent = user ? user.name : (answer.user_name || "Anonymous");
+        
+        const answerDiv = document.createElement("div");
+        answerDiv.className = "answer-text";
+        answerDiv.textContent = `Choice: ${answer.payload}`;
+        
+        const durationDiv = document.createElement("div");
+        durationDiv.className = "answer-duration";
+        const duration = answer.answered_at - activeQ.created_at;
+        durationDiv.textContent = formatDuration(duration);
+        
+        const contentWrap = document.createElement("div");
+        contentWrap.className = "answer-content";
+        contentWrap.appendChild(answerDiv);
+        contentWrap.appendChild(durationDiv);
+        
+        item.appendChild(nameDiv);
+        item.appendChild(contentWrap);
+        mcqList.appendChild(item);
       });
     }
 
