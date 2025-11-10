@@ -17,8 +17,17 @@ import os
 import signal
 import time
 import getpass
+from openai import OpenAI
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 app = FastAPI(title="Class Q&A Starter")
+
+# OpenAI Configuration - set OPENAI_API_KEY environment variable or in .env file
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
 app.add_middleware(
     CORSMiddleware,
@@ -108,6 +117,79 @@ def log_event(kind: str, msg: str):
     ts = time.strftime("%H:%M:%S")
     print(f"[{ts}] {kind}: {msg}")
 
+async def formalize_question_with_chatgpt(original_text: str) -> str:
+    """
+    Send question to ChatGPT to formalize and shorten it.
+    Returns the formatted question, or original if ChatGPT unavailable.
+    """
+    if not openai_client:
+        log_event("CHATGPT:SKIP", "OpenAI API key not configured, using original question")
+        return original_text
+    
+    try:
+        response = openai_client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You are a helpful assistant that formalizes and shortens classroom questions. Make the question clear, concise, and grammatically correct while preserving the original meaning. Keep it under 100 words."
+                },
+                {
+                    "role": "user",
+                    "content": f"Formalize and shorten this classroom question:\n\n{original_text}"
+                }
+            ],
+            temperature=0.7,
+            max_tokens=200
+        )
+        
+        formatted = response.choices[0].message.content
+        if not formatted:
+            return original_text
+        formatted = formatted.strip()
+        log_event("CHATGPT:FORMAT", f"Original: '{_preview(original_text, 60)}' → Formatted: '{_preview(formatted, 60)}'")
+        return formatted
+    except Exception as e:
+        log_event("CHATGPT:ERROR", f"Failed to format question: {e}")
+        return original_text
+
+async def formalize_answer_with_chatgpt(original_text: str, question_text: str) -> str:
+    """
+    Send student answer to ChatGPT to formalize and translate to English.
+    Considers the question context to properly interpret the answer.
+    Returns the formatted answer in English, or original if ChatGPT unavailable.
+    """
+    if not openai_client:
+        return original_text
+    
+    try:
+        response = openai_client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You are a helpful assistant that formalizes student answers and translates them to English. Consider the question context to properly interpret the answer. If the answer is already in English, just make it grammatically correct and clear. If it's in another language, translate it to English while preserving the meaning. Keep the answer concise."
+                },
+                {
+                    "role": "user",
+                    "content": f"Question: {question_text}\n\nStudent's answer: {original_text}\n\nFormalize and translate the answer to English if needed, considering the question context:"
+                }
+            ],
+            temperature=0.5,
+            max_tokens=150
+        )
+        
+        formatted = response.choices[0].message.content
+        if not formatted:
+            return original_text
+        formatted = formatted.strip()
+        if formatted != original_text:
+            log_event("CHATGPT:ANSWER", f"'{_preview(original_text, 40)}' → '{_preview(formatted, 40)}'")
+        return formatted
+    except Exception as e:
+        log_event("CHATGPT:ERROR", f"Failed to format answer: {e}")
+        return original_text
+
 @app.post("/v1/classes")
 async def create_class(body: CreateClassIn, db: Session = Depends(get_db)):
     teacher_id = str(uuid.uuid4())
@@ -194,13 +276,17 @@ async def create_question(class_id: str, body: CreateQuestionIn, request: Reques
     if not teacher:
         return JSONResponse({"error": "teacher auth required via X-User-Id"}, status_code=401)
     
+    # Formalize and shorten question text using ChatGPT
+    original_text = body.text
+    formatted_text = await formalize_question_with_chatgpt(original_text)
+    
     q_id = str(uuid.uuid4())[:8]
     question = Question(
         id=q_id,
         class_id=class_id,
         teacher_id=teacher_id,
         type=body.type,
-        text=body.text,
+        text=formatted_text,  # Use formatted text
         choices=json.dumps(body.choices) if body.choices else None,
         is_active=True,
         created_at=time.time()
@@ -225,7 +311,7 @@ async def create_question(class_id: str, body: CreateQuestionIn, request: Reques
     await broadcast_async(class_id, "question:new", q)
     log_event(
         "QUESTION:SEND",
-        f"Teacher '{teacher.name}' ({teacher_id}) asked [{body.type}] in class {class_id} q_id={q_id}: '{_preview(body.text)}'",
+        f"Teacher '{teacher.name}' ({teacher_id}) asked [{body.type}] in class {class_id} q_id={q_id}: '{_preview(formatted_text)}'",
     )
     return q
 @app.post("/v1/questions/{q_id}/answers")
@@ -236,10 +322,17 @@ async def submit_answer(q_id: str, body: SubmitAnswerIn, db: Session = Depends(g
     if question.is_active is False:
         return JSONResponse({"error": "question closed"}, status_code=400)
     
+    # Formalize and translate answer for short answer questions
+    original_answer = str(body.payload)
+    formatted_answer = original_answer
+    
+    if question.type.lower() == "short":
+        formatted_answer = await formalize_answer_with_chatgpt(original_answer, str(question.text))
+    
     answer = Answer(
         question_id=q_id,
         user_id=body.user_id,
-        payload=str(body.payload),
+        payload=formatted_answer,  # Use formatted answer
         answered_at=time.time()
     )
     db.add(answer)
@@ -261,10 +354,13 @@ async def submit_answer(q_id: str, body: SubmitAnswerIn, db: Session = Depends(g
     uname = user.name if user else body.user_id
     log_event(
         "ANSWER:SUBMIT",
-        f"Student '{uname}' ({body.user_id}) answered q_id={q_id} with '{_preview(body.payload)}'",
+        f"Student '{uname}' ({body.user_id}) answered q_id={q_id} with '{_preview(formatted_answer)}'",
     )
     
-    return {"ok": True}
+    return {
+        "ok": True,
+        "processed_answer": formatted_answer
+    }
 @app.post("/v1/questions/{q_id}/close")
 async def close_question(q_id: str, request: Request, db: Session = Depends(get_db)):
     question = db.query(Question).filter(Question.id == q_id).first()

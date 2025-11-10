@@ -81,8 +81,17 @@
         headers: {"Content-Type":"application/json"},
         body: JSON.stringify({user_id: userId, payload}),
       });
-      if (res.error) alert(res.error);
-      else document.getElementById("status").textContent = "Submitted ✓";
+      if (res.error) {
+        alert(res.error);
+      } else {
+        const statusEl = document.getElementById("status");
+        statusEl.innerHTML = "Submitted ✓";
+        
+        // Show the processed answer if it differs from what was submitted
+        if (res.processed_answer && res.processed_answer !== payload) {
+          statusEl.innerHTML += `<br><strong>Your answer was processed as:</strong><br>"${res.processed_answer}"`;
+        }
+      }
     }
 
     document.getElementById("submitShort").onclick = () => {
