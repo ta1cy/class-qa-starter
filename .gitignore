@@ -20,6 +20,10 @@ pip-delete-this-directory.txt
 *.swp
 *.swo
 
+# SQLite database
+*.db
+qa.db
+
 # OS
 .DS_Store
 Thumbs.db
