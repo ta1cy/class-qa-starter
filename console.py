@@ -44,6 +44,93 @@ def list_questions():
     except Exception as e:
         print(f"Error listing questions: {e}")
 
+def list_classes():
+    """List all classes top-down: class -> teacher -> students -> questions"""
+    try:
+        classes = requests.get(f"{BASE_URL}/v1/classes").json()
+        # Sort classes by name for consistent top-down output
+        classes = sorted(classes, key=lambda c: (c.get('name') or '').lower())
+
+        print("\nClasses:")
+        print("=" * 80)
+        if not classes:
+            print("(none)")
+            return
+
+        for idx, c in enumerate(classes, start=1):
+            teacher = c.get("teacher") or {}
+            class_id = c["id"]
+            print(f"{idx}. Class: {c['name']}  [ID: {class_id}]  Join: {c.get('join_code','')}")
+            print(f"   Teacher: {teacher.get('name','?')} ({teacher.get('id','')})")
+
+            # Students (fetch and print)
+            try:
+                students = requests.get(f"{BASE_URL}/v1/classes/{class_id}/students").json()
+            except Exception as e:
+                print(f"   Error fetching students: {e}")
+                students = []
+            students = sorted(students, key=lambda s: (s.get('name') or '').lower())
+            print(f"   Students ({len(students)}):")
+            if students:
+                for s in students:
+                    sid = f" ({s['student_id']})" if s.get('student_id') else ""
+                    print(f"     - {s['name']}{sid} [{s['id']}]")
+            else:
+                print("     (none)")
+
+            # Questions (fetch and print)
+            try:
+                questions = requests.get(f"{BASE_URL}/v1/classes/{class_id}/questions").json()
+            except Exception as e:
+                print(f"   Error fetching questions: {e}")
+                questions = []
+            print(f"   Questions ({len(questions)}):")
+            if questions:
+                for q in questions:
+                    status = "ACTIVE" if q.get("is_active") else "CLOSED"
+                    print(f"     - [{status}] {q['type'].upper()}  {q['text']}  (ID: {q['id']})")
+                    print(f"       Created: {format_timestamp(q['created_at'])}")
+                    if q.get("type") == "mcq" and q.get("choices"):
+                        print(f"       Choices: {', '.join(q['choices'])}")
+            else:
+                print("     (none)")
+
+            print("-" * 80)
+    except Exception as e:
+        print(f"Error listing classes: {e}")
+
+def list_class_questions(class_id):
+    """List questions for a specific class"""
+    try:
+        questions = requests.get(f"{BASE_URL}/v1/classes/{class_id}/questions").json()
+        print(f"\nQuestions for class {class_id}:")
+        print("-" * 80)
+        for q in questions:
+            status = "ACTIVE" if q["is_active"] else "CLOSED"
+            print(f"ID: {q['id']} [{status}]")
+            print(f"Type: {q['type'].upper()}")
+            print(f"Text: {q['text']}")
+            if q["type"] == "mcq":
+                print(f"Choices: {', '.join(q['choices'])}")
+            print(f"Created: {format_timestamp(q['created_at'])}")
+            print("-" * 80)
+    except Exception as e:
+        print(f"Error listing class questions: {e}")
+
+def list_class_students(class_id):
+    """List students for a specific class"""
+    try:
+        students = requests.get(f"{BASE_URL}/v1/classes/{class_id}/students").json()
+        print(f"\nStudents in class {class_id}:")
+        print("-" * 80)
+        for s in students:
+            sid = f" ({s['student_id']})" if s.get('student_id') else ""
+            print(f"- {s['name']}{sid} [{s['id']}]")
+        if not students:
+            print("(none)")
+    except Exception as e:
+        print(f"Error listing class students: {e}")
+
 def view_question(q_id):
     """View detailed information about a specific question and its answers"""
     try:
@@ -137,6 +224,24 @@ class QAConsole(cmd.Cmd):
     def do_list(self, arg):
         """List all questions"""
         list_questions()
+
+    def do_classes(self, arg):
+        """List all classes"""
+        list_classes()
+
+    def do_cquestions(self, arg):
+        """List questions for a class. Usage: cquestions CLASS_ID"""
+        if not arg:
+            print("Please provide a class ID")
+            return
+        list_class_questions(arg.strip())
+
+    def do_cstudents(self, arg):
+        """List students for a class. Usage: cstudents CLASS_ID"""
+        if not arg:
+            print("Please provide a class ID")
+            return
+        list_class_students(arg.strip())
 
     def do_view(self, arg):
         """View a specific question and its answers.

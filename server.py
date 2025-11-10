@@ -6,11 +6,12 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, Depends
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, validator
 import uuid
 from typing import Dict, List, Any, DefaultDict, cast
 from collections import defaultdict
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 import subprocess
 import os
 import signal
@@ -44,8 +45,14 @@ class CreateClassIn(BaseModel):
     teacher_name: str
 
 class JoinClassIn(BaseModel):
-    name: str
-    student_id: str = ""
+    name: str = Field(..., min_length=1, description="Student display name (required, non-blank)")
+    student_id: str = Field("", description="Optional external/student number")
+
+    @validator("name")
+    def name_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("name cannot be blank")
+        return v.strip()
 
 class CreateQuestionIn(BaseModel):
     type: str  # "mcq" | "short"
@@ -87,6 +94,20 @@ async def broadcast_async(class_id: str, event: str, data: Any):
 # Note: This function is no longer used as we've moved to a database model
 # Use get_results endpoint instead for MCQ aggregation
 
+# ----------------- Server-side activity logging -----------------
+def _preview(text: Any, max_len: int = 120) -> str:
+    try:
+        s = str(text)
+    except Exception:
+        s = "<unprintable>"
+    if len(s) > max_len:
+        return s[: max_len - 1] + "…"
+    return s
+
+def log_event(kind: str, msg: str):
+    ts = time.strftime("%H:%M:%S")
+    print(f"[{ts}] {kind}: {msg}")
+
 @app.post("/v1/classes")
 async def create_class(body: CreateClassIn, db: Session = Depends(get_db)):
     teacher_id = str(uuid.uuid4())
@@ -118,6 +139,10 @@ async def create_class(body: CreateClassIn, db: Session = Depends(get_db)):
     db.add(enrollment)
     
     db.commit()
+    log_event(
+        "CLASS:CREATE",
+        f"Teacher '{body.teacher_name}' ({teacher_id}) created class '{body.name}' (class_id={class_id}, join={join_code})",
+    )
     return {"class_id": class_id, "join_code": join_code, "teacher_id": teacher_id}
 @app.post("/v1/classes/{class_id}/join")
 async def join_class(class_id: str, body: JoinClassIn, db: Session = Depends(get_db)):
@@ -125,6 +150,9 @@ async def join_class(class_id: str, body: JoinClassIn, db: Session = Depends(get
     class_ = db.query(Class).filter(Class.id == class_id).first()
     if not class_:
         return JSONResponse({"error": "class not found"}, status_code=404)
+    # Validate class_id presence
+    if not class_id or not class_id.strip():
+        return JSONResponse({"error": "class_id is required"}, status_code=400)
     
     # Create student user
     user_id = str(uuid.uuid4())
@@ -144,6 +172,14 @@ async def join_class(class_id: str, body: JoinClassIn, db: Session = Depends(get
     db.add(enrollment)
     
     db.commit()
+    # Build a friendly log line: always show student name; only include student_id if provided
+    display_name = (body.name or "").strip() or "Anonymous"
+    sid = (body.student_id or "").strip()
+    if sid:
+        msg = f"Student '{display_name}' ({user_id}) joined class_id={class_id} (student_id={sid})"
+    else:
+        msg = f"Student '{display_name}' ({user_id}) joined class_id={class_id}"
+    log_event("CLASS:JOIN", msg)
     return {"user_id": user_id, "class_id": class_id}
 @app.post("/v1/classes/{class_id}/questions")
 async def create_question(class_id: str, body: CreateQuestionIn, request: Request, db: Session = Depends(get_db)):
@@ -187,6 +223,10 @@ async def create_question(class_id: str, body: CreateQuestionIn, request: Reques
     
     # notify room
     await broadcast_async(class_id, "question:new", q)
+    log_event(
+        "QUESTION:SEND",
+        f"Teacher '{teacher.name}' ({teacher_id}) asked [{body.type}] in class {class_id} q_id={q_id}: '{_preview(body.text)}'",
+    )
     return q
 @app.post("/v1/questions/{q_id}/answers")
 async def submit_answer(q_id: str, body: SubmitAnswerIn, db: Session = Depends(get_db)):
@@ -216,6 +256,13 @@ async def submit_answer(q_id: str, body: SubmitAnswerIn, db: Session = Depends(g
             if a.payload in counts:
                 counts[a.payload] += 1
         await broadcast_async(str(question.class_id), "results:update", {"q_id": q_id, "counts": counts})
+    # log answer (try to resolve student name if possible)
+    user = db.query(User).filter(User.id == body.user_id).first()
+    uname = user.name if user else body.user_id
+    log_event(
+        "ANSWER:SUBMIT",
+        f"Student '{uname}' ({body.user_id}) answered q_id={q_id} with '{_preview(body.payload)}'",
+    )
     
     return {"ok": True}
 @app.post("/v1/questions/{q_id}/close")
@@ -233,7 +280,110 @@ async def close_question(q_id: str, request: Request, db: Session = Depends(get_
     db.commit()
     
     await broadcast_async(str(question.class_id), "question:closed", {"q_id": q_id})
+    # try to resolve teacher name for logs
+    teacher = db.query(User).filter(User.id == teacher_id).first()
+    tname = teacher.name if teacher else teacher_id
+    log_event("QUESTION:CLOSE", f"Teacher '{tname}' ({teacher_id}) closed q_id={q_id} in class {question.class_id}")
     return {"ok": True}
+@app.get("/v1/classes")
+async def list_classes(db: Session = Depends(get_db)):
+    """List all classes with teacher and basic counts."""
+    classes = db.query(Class).all()
+    out = []
+    for c in classes:
+        teacher = db.query(User).filter(User.id == c.teacher_id).first()
+        # counts
+        student_count = (
+            db.query(Enrollment)
+            .join(User, Enrollment.user_id == User.id)
+            .filter(Enrollment.class_id == c.id, User.role == "student")
+            .count()
+        )
+        question_count = db.query(Question).filter(Question.class_id == c.id).count()
+        answer_count = (
+            db.query(Answer)
+            .join(Question, Answer.question_id == Question.id)
+            .filter(Question.class_id == c.id)
+            .count()
+        )
+        out.append(
+            {
+                "id": c.id,
+                "name": c.name,
+                "join_code": c.join_code,
+                "teacher": {"id": teacher.id, "name": teacher.name} if teacher else None,
+                "counts": {
+                    "students": student_count,
+                    "questions": question_count,
+                    "answers": answer_count,
+                },
+            }
+        )
+    return out
+@app.get("/v1/classes/{class_id}")
+async def get_class(class_id: str, db: Session = Depends(get_db)):
+    c = db.query(Class).filter(Class.id == class_id).first()
+    if not c:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    teacher = db.query(User).filter(User.id == c.teacher_id).first()
+    student_count = (
+        db.query(Enrollment)
+        .join(User, Enrollment.user_id == User.id)
+        .filter(Enrollment.class_id == c.id, User.role == "student")
+        .count()
+    )
+    question_count = db.query(Question).filter(Question.class_id == c.id).count()
+    answer_count = (
+        db.query(Answer)
+        .join(Question, Answer.question_id == Question.id)
+        .filter(Question.class_id == c.id)
+        .count()
+    )
+    return {
+        "id": c.id,
+        "name": c.name,
+        "join_code": c.join_code,
+        "teacher": {"id": teacher.id, "name": teacher.name} if teacher else None,
+        "counts": {
+            "students": student_count,
+            "questions": question_count,
+            "answers": answer_count,
+        },
+    }
+@app.get("/v1/classes/{class_id}/students")
+async def list_class_students(class_id: str, db: Session = Depends(get_db)):
+    c = db.query(Class).filter(Class.id == class_id).first()
+    if not c:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    enrolls = (
+        db.query(Enrollment, User)
+        .join(User, Enrollment.user_id == User.id)
+        .filter(Enrollment.class_id == class_id, User.role == "student")
+        .all()
+    )
+    students = []
+    for _, u in enrolls:
+        students.append({"id": u.id, "name": u.name, "student_id": u.student_id})
+    return students
+@app.get("/v1/classes/{class_id}/questions")
+async def list_class_questions(class_id: str, db: Session = Depends(get_db)):
+    c = db.query(Class).filter(Class.id == class_id).first()
+    if not c:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    questions = db.query(Question).filter(Question.class_id == class_id).order_by(Question.created_at.asc()).all()
+    return [
+        {
+            "id": q.id,
+            "class_id": q.class_id,
+            "teacher_id": q.teacher_id,
+            "type": q.type,
+            "text": q.text,
+            "choices": json.loads(cast(str, q.choices)) if q.choices is not None else [],
+            "is_active": q.is_active,
+            "created_at": q.created_at,
+        }
+        for q in questions
+    ]
 @app.get("/v1/users/{user_id}")
 async def get_user(user_id: str, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
