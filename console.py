@@ -225,6 +225,40 @@ def search_answers(q_id=None, student_name=None, min_time=None, max_time=None):
     except Exception as e:
         print(f"Error searching answers: {e}")
 
+def list_student_questions(class_id=None):
+    """List student questions (questions asked BY students TO teacher)"""
+    try:
+        if class_id:
+            # List questions for a specific class
+            questions = requests.get(f"{BASE_URL}/v1/classes/{class_id}/student-questions").json()
+            print(f"\nStudent Questions for Class {class_id}:")
+        else:
+            # We don't have a global endpoint, so show usage
+            print("Usage: squestions CLASS_ID")
+            print("Example: squestions abc123")
+            return
+        
+        print("=" * 80)
+        print("(These are questions FROM students TO teacher, separate from teacher Q&A)")
+        print("=" * 80)
+        
+        if not questions:
+            print("No student questions yet.")
+            return
+        
+        for sq in questions:
+            status_symbol = "⏳" if sq["status"] == "pending" else "✓"
+            print(f"\n{status_symbol} Question ID: {sq['id']} [{sq['status'].upper()}]")
+            print(f"Student: {sq['user_name']} ({sq['user_id']})")
+            print(f"Asked: {format_timestamp(sq['created_at'])}")
+            wrapped_text = textwrap.fill(sq['text'], width=76, initial_indent="  ", subsequent_indent="  ")
+            print(f"Question:\n{wrapped_text}")
+            print("-" * 80)
+        
+        print(f"\nTotal: {len(questions)} student questions")
+    except Exception as e:
+        print(f"Error listing student questions: {e}")
+
 class QAConsole(cmd.Cmd):
     intro = 'Welcome to the Class Q&A Console. Type help or ? to list commands.\n'
     prompt = '(qa) '
@@ -250,6 +284,15 @@ class QAConsole(cmd.Cmd):
             print("Please provide a class ID")
             return
         list_class_students(arg.strip())
+
+    def do_squestions(self, arg):
+        """List student questions (questions FROM students TO teacher).
+        Usage: squestions CLASS_ID
+        Note: This is separate from teacher Q&A (questions FROM teacher TO students)"""
+        if not arg:
+            print("Please provide a class ID")
+            return
+        list_student_questions(arg.strip())
 
     def do_view(self, arg):
         """View a specific question and its answers.

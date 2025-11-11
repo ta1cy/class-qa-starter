@@ -31,13 +31,31 @@
     <div id="mcqWrap"></div>
     <div id="shortWrap" style="display:none;">
       <textarea id="shortAns" rows="3" placeholder="Type your answer…"></textarea>
+      <div style="margin: 8px 0;">
+        <label style="display: inline-flex; align-items: center; cursor: pointer;">
+          <input type="checkbox" id="useAI" checked style="width: auto; margin-right: 8px;" />
+          <span>Use AI to formalize and translate answer</span>
+        </label>
+      </div>
       <button id="submitShort">Submit answer</button>
     </div>
     <div id="status" class="muted"></div>
   </div>
 
+  <div class="card" id="askQuestionCard" style="display:none;">
+    <div style="font-weight:700; margin-bottom:8px;">Ask Teacher a Question</div>
+    <textarea id="studentQuestion" rows="2" placeholder="Type your question…"></textarea>
+    <label style="display:block; margin-top:8px;">
+      <input type="checkbox" id="useAiAskQuestion" checked />
+      Use AI to formalize and improve question
+    </label>
+    <button id="askQuestionBtn">Send Question</button>
+    <div id="askStatus" class="muted"></div>
+  </div>
+
   <script>
     const api = (path, opts={}) => fetch(path, opts).then(r => r.json());
+
     let classId=null, userId=null, ws=null, activeQ=null;
 
     function connectWS() {
@@ -74,12 +92,12 @@
       };
     }
 
-    async function submitAnswer(payload) {
+    async function submitAnswer(payload, useAI = true) {
       if (!activeQ) return;
       const res = await api(`/v1/questions/${activeQ.id}/answers`, {
         method: "POST",
         headers: {"Content-Type":"application/json"},
-        body: JSON.stringify({user_id: userId, payload}),
+        body: JSON.stringify({user_id: userId, payload, use_ai: useAI}),
       });
       if (res.error) {
         alert(res.error);
@@ -96,7 +114,28 @@
 
     document.getElementById("submitShort").onclick = () => {
       const txt = document.getElementById("shortAns").value.trim();
-      if (txt) submitAnswer(txt);
+      const useAI = document.getElementById("useAI").checked;
+      if (txt) submitAnswer(txt, useAI);
+    };
+
+    document.getElementById("askQuestionBtn").onclick = async () => {
+      const txt = document.getElementById("studentQuestion").value.trim();
+      if (!txt) return;
+      const useAI = document.getElementById("useAiAskQuestion").checked;
+      const res = await api(`/v1/classes/${classId}/student-questions`, {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({user_id: userId, text: txt, use_ai: useAI})
+      });
+      if (res.error) {
+        alert(res.error);
+      } else {
+        document.getElementById("askStatus").textContent = "Question sent ✓";
+        document.getElementById("studentQuestion").value = "";
+        setTimeout(() => {
+          document.getElementById("askStatus").textContent = "";
+        }, 3000);
+      }
     };
 
     document.getElementById("joinBtn").onclick = async () => {
@@ -111,6 +150,7 @@
       if (res.error) { alert(res.error); return; }
       userId = res.user_id;
       document.getElementById("joinInfo").textContent = `Joined. Your user_id = ${userId}`;
+      document.getElementById("askQuestionCard").style.display = "block";
       connectWS();
     };
   </script>

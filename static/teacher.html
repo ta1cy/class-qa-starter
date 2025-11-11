@@ -49,8 +49,8 @@
       <div>
         <label class="h">Question type</label>
         <select id="qType">
-          <option value="mcq">Multiple choice</option>
           <option value="short">Short answer</option>
+          <option value="mcq">Multiple choice</option>
         </select>
       </div>
       <div>
@@ -60,6 +60,12 @@
     </div>
     <label class="h">Question text</label>
     <textarea id="qText" rows="3" placeholder="What is the Nyquist rate for a signal with max freq f_max?"></textarea>
+    <div style="margin: 8px 0;">
+      <label style="display: inline-flex; align-items: center; cursor: pointer;">
+        <input type="checkbox" id="useAI" checked style="width: auto; margin-right: 8px;" />
+        <span>Use AI to formalize and shorten question</span>
+      </label>
+    </div>
     <button id="sendQBtn" disabled>Send question</button>
     <button id="closeQBtn" disabled>Close active question</button>
     <div id="liveStatus" class="muted"></div>
@@ -74,6 +80,14 @@
       <div class="answers-list" id="mcqDetailsList"></div>
     </div>
     <div id="closedAnswers" class="card" style="margin-top:12px; display:none;"></div>
+  </div>
+
+  <div class="card">
+    <div class="h">Student Questions</div>
+    <div class="small muted">Questions from students, ordered by arrival time</div>
+    <div class="answers-list" id="studentQuestionsList" style="max-height: 300px;">
+      <div class="muted" style="text-align:center; padding:20px;">No questions yet</div>
+    </div>
   </div>
 
   <script>
@@ -91,6 +105,11 @@
       }
     }
 
+    function formatTime(timestamp) {
+      const date = new Date(timestamp * 1000);
+      return date.toLocaleTimeString();
+    }
+
     const api = (path, opts={}) => fetch(path, opts).then(r => r.json());
     let classId = null;
     let teacherId = null;
@@ -98,6 +117,53 @@
     let ws = null;
     // Keep track of users for displaying names
     const users = {};
+
+    function renderStudentQuestions(questions) {
+      const list = document.getElementById("studentQuestionsList");
+      if (questions.length === 0) {
+        list.innerHTML = '<div class="muted" style="text-align:center; padding:20px;">No questions yet</div>';
+        return;
+      }
+      
+      list.innerHTML = "";
+      questions.forEach(q => {
+        const item = document.createElement("div");
+        item.className = "answer-item";
+        item.style.backgroundColor = q.status === "pending" ? "#fff8e1" : "#f5f5f5";
+        
+        const nameDiv = document.createElement("div");
+        nameDiv.className = "student-name";
+        nameDiv.textContent = q.user_name;
+        
+        const contentWrap = document.createElement("div");
+        contentWrap.className = "answer-content";
+        
+        const textDiv = document.createElement("div");
+        textDiv.className = "answer-text";
+        textDiv.textContent = q.text;
+        
+        const timeDiv = document.createElement("div");
+        timeDiv.className = "answer-duration";
+        timeDiv.textContent = formatTime(q.created_at);
+        
+        contentWrap.appendChild(textDiv);
+        contentWrap.appendChild(timeDiv);
+        
+        item.appendChild(nameDiv);
+        item.appendChild(contentWrap);
+        list.appendChild(item);
+      });
+    }
+
+    async function loadStudentQuestions() {
+      if (!classId) return;
+      try {
+        const questions = await api(`/v1/classes/${classId}/student-questions`);
+        renderStudentQuestions(questions);
+      } catch (err) {
+        console.error("Failed to load student questions:", err);
+      }
+    }
 
     function connectWS() {
       if (!classId) return;
@@ -204,6 +270,9 @@
           } catch (err) {
             console.error("Failed to fetch results:", err);
           }
+        } else if (event === "student:question") {
+          // Real-time student question arrived
+          loadStudentQuestions();
         }
       };
     }
@@ -273,6 +342,57 @@
       });
     }
 
+    function formatTime(timestamp) {
+      const date = new Date(timestamp * 1000);
+      return date.toLocaleString();
+    }
+
+    async function loadStudentQuestions() {
+      if (!classId) return;
+      try {
+        const questions = await api(`/v1/classes/${classId}/student-questions`);
+        const list = document.getElementById("studentQuestionsList");
+        
+        if (questions.length === 0) {
+          list.innerHTML = '<div class="muted" style="text-align:center; padding:20px;">No questions yet</div>';
+          return;
+        }
+        
+        list.innerHTML = "";
+        questions.forEach(sq => {
+          const item = document.createElement("div");
+          item.className = "answer-item";
+          if (sq.status === "pending") {
+            item.style.background = "#fffbea";
+          }
+          
+          const nameDiv = document.createElement("div");
+          nameDiv.className = "student-name";
+          nameDiv.textContent = sq.user_name;
+          
+          const contentWrap = document.createElement("div");
+          contentWrap.className = "answer-content";
+          
+          const questionDiv = document.createElement("div");
+          questionDiv.className = "answer-text";
+          questionDiv.textContent = sq.text;
+          
+          const timeDiv = document.createElement("div");
+          timeDiv.className = "answer-duration";
+          timeDiv.textContent = formatTime(sq.created_at);
+          
+          contentWrap.appendChild(questionDiv);
+          contentWrap.appendChild(timeDiv);
+          
+          item.appendChild(nameDiv);
+          item.appendChild(contentWrap);
+          list.appendChild(item);
+        });
+      } catch (err) {
+        console.error("Failed to load student questions:", err);
+      }
+    }
+
     document.getElementById("createClassBtn").onclick = async () => {
       const name = document.getElementById("className").value.trim();
       const tname = document.getElementById("teacherName").value.trim();
@@ -280,6 +400,7 @@
       classId = res.class_id; teacherId = res.teacher_id;
       document.getElementById("classInfo").textContent = `Class ID: ${classId}  ·  Join code: ${res.join_code}`;
       connectWS();
+      loadStudentQuestions();
       document.getElementById("sendQBtn").disabled = false;
     };
 
@@ -287,10 +408,11 @@
       const type = document.getElementById("qType").value;
       const text = document.getElementById("qText").value.trim();
       const choices = document.getElementById("qChoices").value.split(",").map(s=>s.trim()).filter(Boolean);
+      const useAI = document.getElementById("useAI").checked;
       const res = await api(`/v1/classes/${classId}/questions`, {
         method: "POST",
         headers: {"Content-Type":"application/json", "X-User-Id": teacherId},
-        body: JSON.stringify({type, text, choices}),
+        body: JSON.stringify({type, text, choices, use_ai: useAI}),
       });
       if (res.error) alert(res.error);
     };

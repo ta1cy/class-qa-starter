@@ -41,7 +41,7 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 # ----------------- Database setup -----------------
-from database import get_db, User, Class, Enrollment, Question, Answer
+from database import get_db, User, Class, Enrollment, Question, Answer, StudentQuestion
 import json
 
 
@@ -67,10 +67,17 @@ class CreateQuestionIn(BaseModel):
     type: str  # "mcq" | "short"
     text: str
     choices: List[str] = []  # if mcq
+    use_ai: bool = True  # whether to use AI formalization
 
 class SubmitAnswerIn(BaseModel):
     user_id: str
     payload: Any
+    use_ai: bool = True  # whether to use AI processing
+
+class AskQuestionIn(BaseModel):
+    user_id: str
+    text: str
+    use_ai: bool = True
 
 # ----------------- Helpers -----------------
 def broadcast(class_id: str, event: str, data: Any):
@@ -276,9 +283,16 @@ async def create_question(class_id: str, body: CreateQuestionIn, request: Reques
     if not teacher:
         return JSONResponse({"error": "teacher auth required via X-User-Id"}, status_code=401)
     
-    # Formalize and shorten question text using ChatGPT
+    # Formalize and shorten question text using ChatGPT if enabled
     original_text = body.text
-    formatted_text = await formalize_question_with_chatgpt(original_text)
+    formatted_text = original_text
+    if body.use_ai:
+        try:
+            formatted_text = await formalize_question_with_chatgpt(original_text)
+        except Exception as e:
+            # Fallback to original text if AI fails
+            log_event("AI:ERROR", f"Question formalization failed: {e}, using original text")
+            formatted_text = original_text
     
     q_id = str(uuid.uuid4())[:8]
     question = Question(
@@ -322,12 +336,17 @@ async def submit_answer(q_id: str, body: SubmitAnswerIn, db: Session = Depends(g
     if question.is_active is False:
         return JSONResponse({"error": "question closed"}, status_code=400)
     
-    # Formalize and translate answer for short answer questions
+    # Formalize and translate answer for short answer questions if AI enabled
     original_answer = str(body.payload)
     formatted_answer = original_answer
     
-    if question.type.lower() == "short":
-        formatted_answer = await formalize_answer_with_chatgpt(original_answer, str(question.text))
+    if body.use_ai and question.type.lower() == "short":
+        try:
+            formatted_answer = await formalize_answer_with_chatgpt(original_answer, str(question.text))
+        except Exception as e:
+            # Fallback to original answer if AI fails
+            log_event("AI:ERROR", f"Answer formalization failed: {e}, using original answer")
+            formatted_answer = original_answer
     
     answer = Answer(
         question_id=q_id,
@@ -381,6 +400,91 @@ async def close_question(q_id: str, request: Request, db: Session = Depends(get_
     tname = teacher.name if teacher else teacher_id
     log_event("QUESTION:CLOSE", f"Teacher '{tname}' ({teacher_id}) closed q_id={q_id} in class {question.class_id}")
     return {"ok": True}
+
+@app.post("/v1/classes/{class_id}/student-questions")
+async def ask_question(class_id: str, body: AskQuestionIn, db: Session = Depends(get_db)):
+    """Student asks a question to the teacher"""
+    # Verify class exists
+    class_ = db.query(Class).filter(Class.id == class_id).first()
+    if not class_:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    
+    # Formalize question text using ChatGPT if enabled
+    original_text = body.text
+    formatted_text = original_text
+    if body.use_ai:
+        try:
+            formatted_text = await formalize_question_with_chatgpt(original_text)
+        except Exception as e:
+            # Fallback to original text if AI fails
+            log_event("AI:ERROR", f"Student question formalization failed: {e}, using original text")
+            formatted_text = original_text
+    
+    # Create student question with formatted text
+    sq = StudentQuestion(
+        class_id=class_id,
+        user_id=body.user_id,
+        text=formatted_text,
+        status="pending",
+        created_at=time.time()
+    )
+    db.add(sq)
+    db.commit()
+    db.refresh(sq)
+    
+    # Get student info for broadcast
+    user = db.query(User).filter(User.id == body.user_id).first()
+    user_name = user.name if user else "Anonymous"
+    
+    # Broadcast to teacher in real-time
+    await broadcast_async(class_id, "student:question", {
+        "id": sq.id,
+        "user_id": body.user_id,
+        "user_name": user_name,
+        "text": sq.text,
+        "status": sq.status,
+        "created_at": sq.created_at
+    })
+    
+    log_event("STUDENT:QUESTION", f"Student '{user_name}' ({body.user_id}) asked in class {class_id}: '{_preview(body.text)}'")
+    return {"ok": True, "question_id": sq.id}
+
+@app.get("/v1/classes/{class_id}/student-questions")
+async def get_student_questions(class_id: str, db: Session = Depends(get_db)):
+    """Get all student questions for a class, ordered by arrival time"""
+    questions = (
+        db.query(StudentQuestion)
+        .filter(StudentQuestion.class_id == class_id)
+        .order_by(StudentQuestion.created_at.asc())
+        .all()
+    )
+    
+    result = []
+    for sq in questions:
+        user = db.query(User).filter(User.id == sq.user_id).first()
+        result.append({
+            "id": sq.id,
+            "user_id": sq.user_id,
+            "user_name": user.name if user else "Anonymous",
+            "text": sq.text,
+            "status": sq.status,
+            "created_at": sq.created_at
+        })
+    
+    return result
+
+@app.patch("/v1/student-questions/{sq_id}/status")
+async def update_question_status(sq_id: int, status: str, db: Session = Depends(get_db)):
+    """Update student question status (answered/dismissed)"""
+    sq = db.query(StudentQuestion).filter(StudentQuestion.id == sq_id).first()
+    if not sq:
+        return JSONResponse({"error": "question not found"}, status_code=404)
+    
+    db.query(StudentQuestion).filter(StudentQuestion.id == sq_id).update({"status": status})
+    db.commit()
+    
+    return {"ok": True}
+
 @app.get("/v1/classes")
 async def list_classes(db: Session = Depends(get_db)):
     """List all classes with teacher and basic counts."""

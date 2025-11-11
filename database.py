@@ -63,6 +63,16 @@ class Answer(Base):
     question = relationship("Question", back_populates="answers")
     user = relationship("User", back_populates="answers")
 
+class StudentQuestion(Base):
+    __tablename__ = "student_questions"
+    
+    id = Column(Integer, primary_key=True)
+    class_id = Column(String, ForeignKey("classes.id"), nullable=False)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    text = Column(Text, nullable=False)
+    status = Column(String, default="pending")  # 'pending', 'answered', 'dismissed'
+    created_at = Column(Float, nullable=False)  # Unix timestamp
+
 # Create all tables
 Base.metadata.create_all(bind=engine)
 
