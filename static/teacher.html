@@ -110,6 +110,8 @@
       return date.toLocaleTimeString();
     }
 
+    console.log("=== TEACHER PAGE SCRIPT LOADED ===");
+    
     const api = (path, opts={}) => fetch(path, opts).then(r => r.json());
     let classId = null;
     let teacherId = null;
@@ -125,26 +127,96 @@
         return;
       }
       
+      console.log("=== Rendering", questions.length, "student questions ===");
+      
       list.innerHTML = "";
       questions.forEach(q => {
+        console.log("Creating item for question ID:", q.id, "status:", q.status);
         const item = document.createElement("div");
         item.className = "answer-item";
-        item.style.backgroundColor = q.status === "pending" ? "#fff8e1" : "#f5f5f5";
+        item.style.backgroundColor = q.status === "pending" ? "#fff8e1" : "#e8e8e8";
+        item.style.cursor = "pointer";
+        item.style.transition = "background-color 0.3s ease";
+        item.setAttribute("data-question-id", q.id);
+        item.setAttribute("data-status", q.status);
+        
+        // Add title tooltip
+        if (q.status === "pending") {
+          item.title = "Click to mark as handled";
+        }
+        
+        // Add hover effect for pending questions
+        item.onmouseenter = () => {
+          const currentStatus = item.getAttribute("data-status");
+          if (currentStatus === "pending") {
+            item.style.backgroundColor = "#fff3cd";
+          }
+        };
+        item.onmouseleave = () => {
+          const currentStatus = item.getAttribute("data-status");
+          item.style.backgroundColor = currentStatus === "pending" ? "#fff8e1" : "#e8e8e8";
+        };
+        
+        // Add click handler to mark as handled - using addEventListener instead
+        item.addEventListener("click", async (e) => {
+          console.log("=== CLICK EVENT FIRED ===");
+          console.log("Event target:", e.target);
+          console.log("Current target:", e.currentTarget);
+          
+          const currentStatus = item.getAttribute("data-status");
+          console.log("=== Student Question Clicked ===");
+          console.log("Question ID:", q.id);
+          console.log("Current status from attribute:", currentStatus);
+          console.log("Current backgroundColor:", item.style.backgroundColor);
+          
+          if (currentStatus === "pending") {
+            console.log("Status is pending, calling API...");
+            try {
+              await api(`/v1/student-questions/${q.id}/status?status=handled`, {
+                method: "PATCH"
+              });
+              console.log("API call successful");
+              
+              // Update UI immediately
+              item.setAttribute("data-status", "handled");
+              item.style.backgroundColor = "#e8e8e8";
+              item.title = "";
+              item.style.cursor = "default";
+              // Remove hover handlers after marking as handled
+              item.onmouseenter = null;
+              item.onmouseleave = null;
+              
+              console.log("UI updated - new backgroundColor:", item.style.backgroundColor);
+              console.log("New status attribute:", item.getAttribute("data-status"));
+            } catch (err) {
+              console.error("Failed to update question status:", err);
+            }
+          } else {
+            console.log("Status is not pending, no action taken");
+          }
+        });
+        
+        console.log("Click handler attached to item");
+
         
         const nameDiv = document.createElement("div");
         nameDiv.className = "student-name";
         nameDiv.textContent = q.user_name;
+        nameDiv.style.pointerEvents = "none";
         
         const contentWrap = document.createElement("div");
         contentWrap.className = "answer-content";
+        contentWrap.style.pointerEvents = "none";
         
         const textDiv = document.createElement("div");
         textDiv.className = "answer-text";
         textDiv.textContent = q.text;
+        textDiv.style.pointerEvents = "none";
         
         const timeDiv = document.createElement("div");
         timeDiv.className = "answer-duration";
         timeDiv.textContent = formatTime(q.created_at);
+        timeDiv.style.pointerEvents = "none";
         
         contentWrap.appendChild(textDiv);
         contentWrap.appendChild(timeDiv);
@@ -345,52 +417,6 @@
     function formatTime(timestamp) {
       const date = new Date(timestamp * 1000);
       return date.toLocaleString();
-    }
-
-    async function loadStudentQuestions() {
-      if (!classId) return;
-      try {
-        const questions = await api(`/v1/classes/${classId}/student-questions`);
-        const list = document.getElementById("studentQuestionsList");
-        
-        if (questions.length === 0) {
-          list.innerHTML = '<div class="muted" style="text-align:center; padding:20px;">No questions yet</div>';
-          return;
-        }
-        
-        list.innerHTML = "";
-        questions.forEach(sq => {
-          const item = document.createElement("div");
-          item.className = "answer-item";
-          if (sq.status === "pending") {
-            item.style.background = "#fffbea";
-          }
-          
-          const nameDiv = document.createElement("div");
-          nameDiv.className = "student-name";
-          nameDiv.textContent = sq.user_name;
-          
-          const contentWrap = document.createElement("div");
-          contentWrap.className = "answer-content";
-          
-          const questionDiv = document.createElement("div");
-          questionDiv.className = "answer-text";
-          questionDiv.textContent = sq.text;
-          
-          const timeDiv = document.createElement("div");
-          timeDiv.className = "answer-duration";
-          timeDiv.textContent = formatTime(sq.created_at);
-          
-          contentWrap.appendChild(questionDiv);
-          contentWrap.appendChild(timeDiv);
-          
-          item.appendChild(nameDiv);
-          item.appendChild(contentWrap);
-          list.appendChild(item);
-        });
-      } catch (err) {
-        console.error("Failed to load student questions:", err);
-      }
     }
 
     document.getElementById("createClassBtn").onclick = async () => {

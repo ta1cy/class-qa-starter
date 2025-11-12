@@ -126,7 +126,7 @@ def log_event(kind: str, msg: str):
 
 async def formalize_question_with_chatgpt(original_text: str) -> str:
     """
-    Send question to ChatGPT to formalize and shorten it.
+    Send question to ChatGPT to formalize, translate to English, and shorten it.
     Returns the formatted question, or original if ChatGPT unavailable.
     """
     if not openai_client:
@@ -139,11 +139,11 @@ async def formalize_question_with_chatgpt(original_text: str) -> str:
             messages=[
                 {
                     "role": "system",
-                    "content": "You are a helpful assistant that formalizes and shortens classroom questions. Make the question clear, concise, and grammatically correct while preserving the original meaning. Keep it under 100 words."
+                    "content": "You are a helpful assistant that translates to English, formalizes and shortens classroom questions. If the question is not in English, translate it first. Then make the question clear, concise, and grammatically correct while preserving the original meaning. Keep it under 100 words. Output only the final English question."
                 },
                 {
                     "role": "user",
-                    "content": f"Formalize and shorten this classroom question:\n\n{original_text}"
+                    "content": f"Translate to English (if needed), formalize and shorten this classroom question:\n\n{original_text}"
                 }
             ],
             temperature=0.7,
@@ -447,7 +447,11 @@ async def ask_question(class_id: str, body: AskQuestionIn, db: Session = Depends
     })
     
     log_event("STUDENT:QUESTION", f"Student '{user_name}' ({body.user_id}) asked in class {class_id}: '{_preview(body.text)}'")
-    return {"ok": True, "question_id": sq.id}
+    return {
+        "ok": True,
+        "question_id": sq.id,
+        "processed_question": formatted_text
+    }
 
 @app.get("/v1/classes/{class_id}/student-questions")
 async def get_student_questions(class_id: str, db: Session = Depends(get_db)):

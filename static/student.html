@@ -45,10 +45,12 @@
   <div class="card" id="askQuestionCard" style="display:none;">
     <div style="font-weight:700; margin-bottom:8px;">Ask Teacher a Question</div>
     <textarea id="studentQuestion" rows="2" placeholder="Type your question…"></textarea>
-    <label style="display:block; margin-top:8px;">
-      <input type="checkbox" id="useAiAskQuestion" checked />
-      Use AI to formalize and improve question
-    </label>
+    <div style="margin: 8px 0;">
+      <label style="display: inline-flex; align-items: center; cursor: pointer;">
+        <input type="checkbox" id="useAiAskQuestion" checked style="width: auto; margin-right: 8px;" />
+        <span>Use AI to formalize and improve question</span>
+      </label>
+    </div>
     <button id="askQuestionBtn">Send Question</button>
     <div id="askStatus" class="muted"></div>
   </div>
@@ -130,11 +132,18 @@
       if (res.error) {
         alert(res.error);
       } else {
-        document.getElementById("askStatus").textContent = "Question sent ✓";
+        const statusEl = document.getElementById("askStatus");
+        statusEl.textContent = "Question sent ✓";
+        
+        // Show processed question if AI modified it
+        if (res.processed_question && res.processed_question !== txt) {
+          statusEl.innerHTML += `<br><strong>Your question was processed as:</strong><br>"${res.processed_question}"`;
+        }
+        
         document.getElementById("studentQuestion").value = "";
         setTimeout(() => {
-          document.getElementById("askStatus").textContent = "";
-        }, 3000);
+          statusEl.textContent = "";
+        }, 5000);
       }
     };
 

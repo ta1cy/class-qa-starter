@@ -221,6 +221,33 @@ class TestQuestionStatus:
         assert response.status_code == 200
         assert response.json()["ok"] is True
     
+    def test_update_question_to_handled(self, client, test_class, test_students):
+        """Test updating student question status to handled"""
+        # Student asks question
+        response = client.post(
+            f"/v1/classes/{test_class['class_id']}/student-questions",
+            json={
+                "user_id": test_students[0],
+                "text": "Test question",
+                "use_ai": False
+            }
+        )
+        question_id = response.json()["question_id"]
+        
+        # Teacher marks as handled
+        response = client.patch(
+            f"/v1/student-questions/{question_id}/status",
+            params={"status": "handled"}
+        )
+        assert response.status_code == 200
+        assert response.json()["ok"] is True
+        
+        # Verify status changed
+        questions = client.get(
+            f"/v1/classes/{test_class['class_id']}/student-questions"
+        ).json()
+        assert questions[0]["status"] == "handled"
+    
     def test_update_nonexistent_question(self, client):
         """Test updating status of non-existent question"""
         response = client.patch(
@@ -394,6 +421,11 @@ class TestAIFormalizationForStudentQuestions:
         )
         
         assert response.status_code == 200
+        data = response.json()
+        assert data["ok"] is True
+        assert "question_id" in data
+        assert "processed_question" in data
+        assert data["processed_question"] == "Could you please explain the homework assignment?"
         mock_formalize.assert_called_once_with("can u explain hw")
         
         # Verify formalized text is stored
