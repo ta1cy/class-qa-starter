@@ -19,6 +19,9 @@ import time
 import getpass
 from openai import OpenAI
 from dotenv import load_dotenv
+from fastapi import UploadFile, File, Form
+import tempfile
+import json
 
 # Load environment variables from .env file
 load_dotenv()
@@ -175,7 +178,7 @@ async def formalize_answer_with_chatgpt(original_text: str, question_text: str) 
             messages=[
                 {
                     "role": "system",
-                    "content": "You are a helpful assistant that formalizes student answers and translates them to English. Consider the question context to properly interpret the answer. If the answer is already in English, just make it grammatically correct and clear. If it's in another language, translate it to English while preserving the meaning. Keep the answer concise."
+                    "content": "You are a helpful assistant that formalizes student answers and translates them to English. Consider the question context to properly interpret the answer. If the answer is already in English, just make it grammatically correct and clear. If it's in another language, translate it to English while preserving the meaning. Keep the answer concise. Output ONLY the formalized answer without any prefixes or explanations."
                 },
                 {
                     "role": "user",
@@ -190,12 +193,49 @@ async def formalize_answer_with_chatgpt(original_text: str, question_text: str) 
         if not formatted:
             return original_text
         formatted = formatted.strip()
+        
+        # Remove common AI prefixes
+        prefixes_to_remove = [
+            "The student's response can be formalized as: ",
+            "The student's answer can be formalized as: ",
+            "Formalized answer: ",
+            "Answer: ",
+        ]
+        for prefix in prefixes_to_remove:
+            if formatted.startswith(prefix):
+                formatted = formatted[len(prefix):].strip()
+                break
+        
         if formatted != original_text:
             log_event("CHATGPT:ANSWER", f"'{_preview(original_text, 40)}' → '{_preview(formatted, 40)}'")
         return formatted
     except Exception as e:
         log_event("CHATGPT:ERROR", f"Failed to format answer: {e}")
         return original_text
+
+async def transcribe_audio_with_whisper(audio_file_path: str) -> str:
+    """
+    Transcribe audio file using OpenAI Whisper API.
+    Returns the transcribed text, or error message if unavailable.
+    """
+    if not openai_client:
+        log_event("WHISPER:SKIP", "OpenAI API key not configured")
+        return "[Audio transcription unavailable - OpenAI API key not configured]"
+    
+    try:
+        with open(audio_file_path, "rb") as audio_file:
+            transcript = openai_client.audio.transcriptions.create(
+                model="whisper-1",
+                file=audio_file,
+                language="en"  # Force English transcription
+            )
+        
+        transcribed_text = transcript.text
+        log_event("WHISPER:TRANSCRIBE", f"Transcribed: '{_preview(transcribed_text, 100)}'")
+        return transcribed_text
+    except Exception as e:
+        log_event("WHISPER:ERROR", f"Failed to transcribe audio: {e}")
+        return f"[Audio transcription failed: {str(e)}]"
 
 @app.post("/v1/classes")
 async def create_class(body: CreateClassIn, db: Session = Depends(get_db)):
@@ -328,6 +368,112 @@ async def create_question(class_id: str, body: CreateQuestionIn, request: Reques
         f"Teacher '{teacher.name}' ({teacher_id}) asked [{body.type}] in class {class_id} q_id={q_id}: '{_preview(formatted_text)}'",
     )
     return q
+
+@app.post("/v1/classes/{class_id}/questions/voice")
+async def create_question_from_voice(
+    class_id: str,
+    request: Request,
+    audio: UploadFile = File(...),
+    type: str = Form(...),
+    use_ai: bool = Form(True),
+    choices: str = Form(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Create a question from voice audio.
+    1. Transcribe audio to text using Whisper
+    2. Optionally formalize with ChatGPT
+    3. Create question and broadcast to students
+    """
+    # Check if class exists
+    class_ = db.query(Class).filter(Class.id == class_id).first()
+    if not class_:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    
+    # Treat request header X-User-Id as teacher
+    teacher_id = request.headers.get("x-user-id", "")
+    teacher = db.query(User).filter(User.id == teacher_id, User.role == "teacher").first()
+    if not teacher:
+        return JSONResponse({"error": "teacher auth required via X-User-Id"}, status_code=401)
+    
+    # Save audio to temporary file
+    temp_audio_path = None
+    try:
+        # Create temporary file
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_audio:
+            temp_audio_path = temp_audio.name
+            # Write uploaded audio to temp file
+            content = await audio.read()
+            temp_audio.write(content)
+        
+        # Transcribe audio to text
+        transcribed_text = await transcribe_audio_with_whisper(temp_audio_path)
+        
+        # Check if transcription failed
+        if transcribed_text.startswith("[Audio transcription"):
+            return JSONResponse({"error": transcribed_text}, status_code=500)
+        
+        # Formalize text if AI is enabled
+        formatted_text = transcribed_text
+        if use_ai:
+            try:
+                formatted_text = await formalize_question_with_chatgpt(transcribed_text)
+            except Exception as e:
+                log_event("AI:ERROR", f"Question formalization failed: {e}, using transcribed text")
+                formatted_text = transcribed_text
+        
+        # Parse choices if provided
+        choices_list = []
+        if choices:
+            try:
+                choices_list = json.loads(choices)
+            except:
+                choices_list = [c.strip() for c in choices.split(",") if c.strip()]
+        
+        # Create question
+        q_id = str(uuid.uuid4())[:8]
+        question = Question(
+            id=q_id,
+            class_id=class_id,
+            teacher_id=teacher_id,
+            type=type,
+            text=formatted_text,
+            choices=json.dumps(choices_list) if choices_list else None,
+            is_active=True,
+            created_at=time.time()
+        )
+        db.add(question)
+        db.commit()
+        db.refresh(question)
+        
+        # Prepare response data
+        q = {
+            "id": question.id,
+            "class_id": question.class_id,
+            "teacher_id": question.teacher_id,
+            "type": question.type,
+            "text": question.text,
+            "choices": json.loads(cast(str, question.choices)) if question.choices is not None else [],
+            "is_active": question.is_active,
+            "created_at": question.created_at
+        }
+        
+        # Broadcast to room
+        await broadcast_async(class_id, "question:new", q)
+        log_event(
+            "QUESTION:VOICE",
+            f"Teacher '{teacher.name}' ({teacher_id}) asked [{type}] via voice in class {class_id} q_id={q_id}: '{_preview(formatted_text)}'",
+        )
+        return q
+        
+    finally:
+        # Clean up temporary file
+        if temp_audio_path and os.path.exists(temp_audio_path):
+            try:
+                os.unlink(temp_audio_path)
+            except:
+                pass
+
 @app.post("/v1/questions/{q_id}/answers")
 async def submit_answer(q_id: str, body: SubmitAnswerIn, db: Session = Depends(get_db)):
     question = db.query(Question).filter(Question.id == q_id).first()
@@ -380,6 +526,90 @@ async def submit_answer(q_id: str, body: SubmitAnswerIn, db: Session = Depends(g
         "ok": True,
         "processed_answer": formatted_answer
     }
+
+@app.post("/v1/questions/{q_id}/answers/voice")
+async def submit_voice_answer(
+    q_id: str,
+    audio: UploadFile = File(...),
+    user_id: str = Form(...),
+    use_ai: bool = Form(True),
+    db: Session = Depends(get_db)
+):
+    """Submit an answer via voice recording"""
+    question = db.query(Question).filter(Question.id == q_id).first()
+    if not question:
+        return JSONResponse({"error": "question not found"}, status_code=404)
+    if question.is_active is False:
+        return JSONResponse({"error": "question closed"}, status_code=400)
+    
+    # Save audio to temporary file
+    temp_audio_path = None
+    try:
+        # Create temporary file
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_audio:
+            temp_audio_path = temp_audio.name
+            content = await audio.read()
+            temp_audio.write(content)
+        
+        # Transcribe audio to text
+        transcribed_text = await transcribe_audio_with_whisper(temp_audio_path)
+        
+        # Check if transcription failed
+        if transcribed_text.startswith("[Audio transcription"):
+            return JSONResponse({"error": transcribed_text}, status_code=500)
+        
+        # Formalize answer if AI enabled and it's a short answer question
+        formatted_answer = transcribed_text
+        if use_ai and question.type.lower() == "short":
+            try:
+                formatted_answer = await formalize_answer_with_chatgpt(transcribed_text, str(question.text))
+            except Exception as e:
+                log_event("AI:ERROR", f"Answer formalization failed: {e}, using transcribed text")
+                formatted_answer = transcribed_text
+        
+        # Save answer
+        answer = Answer(
+            question_id=q_id,
+            user_id=user_id,
+            payload=formatted_answer,
+            answered_at=time.time()
+        )
+        db.add(answer)
+        db.commit()
+        
+        # Broadcast MCQ results if applicable
+        if question.type.lower() == "mcq":
+            answers = db.query(Answer).filter(Answer.question_id == q_id).all()
+            counts = {}
+            choices = json.loads(cast(str, question.choices)) if question.choices is not None else []
+            for choice in choices:
+                counts[choice] = 0
+            for a in answers:
+                if a.payload in counts:
+                    counts[a.payload] += 1
+            await broadcast_async(str(question.class_id), "results:update", {"q_id": q_id, "counts": counts})
+        
+        # Log answer
+        user = db.query(User).filter(User.id == user_id).first()
+        uname = user.name if user else user_id
+        log_event(
+            "ANSWER:VOICE",
+            f"Student '{uname}' ({user_id}) answered q_id={q_id} via voice with '{_preview(formatted_answer)}'",
+        )
+        
+        return {
+            "ok": True,
+            "processed_answer": formatted_answer
+        }
+        
+    finally:
+        # Clean up temporary file
+        if temp_audio_path and os.path.exists(temp_audio_path):
+            try:
+                os.unlink(temp_audio_path)
+            except:
+                pass
+
 @app.post("/v1/questions/{q_id}/close")
 async def close_question(q_id: str, request: Request, db: Session = Depends(get_db)):
     question = db.query(Question).filter(Question.id == q_id).first()
@@ -452,6 +682,86 @@ async def ask_question(class_id: str, body: AskQuestionIn, db: Session = Depends
         "question_id": sq.id,
         "processed_question": formatted_text
     }
+
+@app.post("/v1/classes/{class_id}/student-questions/voice")
+async def ask_question_voice(
+    class_id: str,
+    audio: UploadFile = File(...),
+    user_id: str = Form(...),
+    use_ai: bool = Form(True),
+    db: Session = Depends(get_db)
+):
+    """Student asks a question to the teacher via voice"""
+    # Verify class exists
+    class_ = db.query(Class).filter(Class.id == class_id).first()
+    if not class_:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    
+    # Save audio to temporary file
+    temp_audio_path = None
+    try:
+        # Create temporary file
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_audio:
+            temp_audio_path = temp_audio.name
+            content = await audio.read()
+            temp_audio.write(content)
+        
+        # Transcribe audio to text
+        transcribed_text = await transcribe_audio_with_whisper(temp_audio_path)
+        
+        # Check if transcription failed
+        if transcribed_text.startswith("[Audio transcription"):
+            return JSONResponse({"error": transcribed_text}, status_code=500)
+        
+        # Formalize question text if AI enabled
+        formatted_text = transcribed_text
+        if use_ai:
+            try:
+                formatted_text = await formalize_question_with_chatgpt(transcribed_text)
+            except Exception as e:
+                log_event("AI:ERROR", f"Student voice question formalization failed: {e}, using transcribed text")
+                formatted_text = transcribed_text
+        
+        # Create student question
+        sq = StudentQuestion(
+            class_id=class_id,
+            user_id=user_id,
+            text=formatted_text,
+            status="pending",
+            created_at=time.time()
+        )
+        db.add(sq)
+        db.commit()
+        db.refresh(sq)
+        
+        # Get student info for broadcast
+        user = db.query(User).filter(User.id == user_id).first()
+        user_name = user.name if user else "Anonymous"
+        
+        # Broadcast to teacher in real-time
+        await broadcast_async(class_id, "student:question", {
+            "id": sq.id,
+            "user_id": user_id,
+            "user_name": user_name,
+            "text": sq.text,
+            "status": sq.status,
+            "created_at": sq.created_at
+        })
+        
+        log_event("STUDENT:VOICE_QUESTION", f"Student '{user_name}' ({user_id}) asked via voice in class {class_id}: '{_preview(formatted_text)}'")
+        return {
+            "ok": True,
+            "question_id": sq.id,
+            "processed_question": formatted_text
+        }
+        
+    finally:
+        # Clean up temporary file
+        if temp_audio_path and os.path.exists(temp_audio_path):
+            try:
+                os.unlink(temp_audio_path)
+            except:
+                pass
 
 @app.get("/v1/classes/{class_id}/student-questions")
 async def get_student_questions(class_id: str, db: Session = Depends(get_db)):

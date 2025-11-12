@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch, AsyncMock, MagicMock
 import sys
 import os
 
@@ -22,8 +22,8 @@ engine = create_engine(TEST_DATABASE_URL, connect_args={"check_same_thread": Fal
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 def override_get_db():
+    db = TestingSessionLocal()
     try:
-        db = TestingSessionLocal()
         yield db
     finally:
         db.close()
@@ -397,3 +397,168 @@ class TestProcessedAnswerFeedback:
         
         data = response.json()
         assert data["processed_answer"] == "test answer"
+
+class TestAIPrefixRemoval:
+    """Test that common AI prefixes are removed from formalized text"""
+    
+    @patch('server.openai_client')
+    def test_removes_formalized_prefix(self, mock_client, client, test_class, test_student):
+        """Test removal of 'The student's response can be formalized as:' prefix"""
+        # Create question
+        q_response = client.post(
+            f"/v1/classes/{test_class['class_id']}/questions",
+            json={
+                "type": "short",
+                "text": "What is the capital?",
+                "use_ai": False
+            },
+            headers={"X-User-Id": test_class["teacher_id"]}
+        )
+        question_id = q_response.json()["id"]
+        
+        # Mock ChatGPT response with prefix
+        mock_completion = MagicMock()
+        mock_completion.choices = [MagicMock()]
+        mock_completion.choices[0].message.content = "The student's response can be formalized as: Paris is the capital of France."
+        mock_client.chat.completions.create.return_value = mock_completion
+        
+        # Submit answer
+        response = client.post(
+            f"/v1/questions/{question_id}/answers",
+            json={
+                "user_id": test_student,
+                "payload": "paris",
+                "use_ai": True
+            }
+        )
+        
+        data = response.json()
+        # Prefix should be removed
+        assert not data["processed_answer"].startswith("The student's response can be formalized as:")
+        assert data["processed_answer"] == "Paris is the capital of France."
+    
+    @patch('server.openai_client')
+    def test_removes_answer_prefix(self, mock_client, client, test_class, test_student):
+        """Test removal of 'The student's answer can be formalized as:' prefix"""
+        q_response = client.post(
+            f"/v1/classes/{test_class['class_id']}/questions",
+            json={
+                "type": "short",
+                "text": "Test question",
+                "use_ai": False
+            },
+            headers={"X-User-Id": test_class["teacher_id"]}
+        )
+        question_id = q_response.json()["id"]
+        
+        mock_completion = MagicMock()
+        mock_completion.choices = [MagicMock()]
+        mock_completion.choices[0].message.content = "The student's answer can be formalized as: This is the answer."
+        mock_client.chat.completions.create.return_value = mock_completion
+        
+        response = client.post(
+            f"/v1/questions/{question_id}/answers",
+            json={
+                "user_id": test_student,
+                "payload": "answer",
+                "use_ai": True
+            }
+        )
+        
+        data = response.json()
+        assert data["processed_answer"] == "This is the answer."
+    
+    @patch('server.openai_client')
+    def test_removes_formalized_answer_prefix(self, mock_client, client, test_class, test_student):
+        """Test removal of 'Formalized answer:' prefix"""
+        q_response = client.post(
+            f"/v1/classes/{test_class['class_id']}/questions",
+            json={
+                "type": "short",
+                "text": "Test question",
+                "use_ai": False
+            },
+            headers={"X-User-Id": test_class["teacher_id"]}
+        )
+        question_id = q_response.json()["id"]
+        
+        mock_completion = MagicMock()
+        mock_completion.choices = [MagicMock()]
+        mock_completion.choices[0].message.content = "Formalized answer: Blue"
+        mock_client.chat.completions.create.return_value = mock_completion
+        
+        response = client.post(
+            f"/v1/questions/{question_id}/answers",
+            json={
+                "user_id": test_student,
+                "payload": "blue",
+                "use_ai": True
+            }
+        )
+        
+        data = response.json()
+        assert data["processed_answer"] == "Blue"
+    
+    @patch('server.openai_client')
+    def test_removes_answer_colon_prefix(self, mock_client, client, test_class, test_student):
+        """Test removal of 'Answer:' prefix"""
+        q_response = client.post(
+            f"/v1/classes/{test_class['class_id']}/questions",
+            json={
+                "type": "short",
+                "text": "Test question",
+                "use_ai": False
+            },
+            headers={"X-User-Id": test_class["teacher_id"]}
+        )
+        question_id = q_response.json()["id"]
+        
+        mock_completion = MagicMock()
+        mock_completion.choices = [MagicMock()]
+        mock_completion.choices[0].message.content = "Answer: Tokyo"
+        mock_client.chat.completions.create.return_value = mock_completion
+        
+        response = client.post(
+            f"/v1/questions/{question_id}/answers",
+            json={
+                "user_id": test_student,
+                "payload": "tokyo",
+                "use_ai": True
+            }
+        )
+        
+        data = response.json()
+        assert data["processed_answer"] == "Tokyo"
+    
+    @patch('server.openai_client')
+    def test_preserves_text_without_prefix(self, mock_client, client, test_class, test_student):
+        """Test that text without prefix is preserved as-is"""
+        q_response = client.post(
+            f"/v1/classes/{test_class['class_id']}/questions",
+            json={
+                "type": "short",
+                "text": "Test question",
+                "use_ai": False
+            },
+            headers={"X-User-Id": test_class["teacher_id"]}
+        )
+        question_id = q_response.json()["id"]
+        
+        mock_completion = MagicMock()
+        mock_completion.choices = [MagicMock()]
+        mock_completion.choices[0].message.content = "London is the capital of England."
+        mock_client.chat.completions.create.return_value = mock_completion
+        
+        response = client.post(
+            f"/v1/questions/{question_id}/answers",
+            json={
+                "user_id": test_student,
+                "payload": "london",
+                "use_ai": True
+            }
+        )
+        
+        data = response.json()
+        assert data["processed_answer"] == "London is the capital of England."
+
+

@@ -60,6 +60,8 @@
     </div>
     <label class="h">Question text</label>
     <textarea id="qText" rows="3" placeholder="What is the Nyquist rate for a signal with max freq f_max?"></textarea>
+    <button id="voiceRecordBtn">🎤 Voice</button>
+    <span id="voiceStatus" style="font-size: 14px; color: #666; display: block; margin: 4px 0;"></span>
     <div style="margin: 8px 0;">
       <label style="display: inline-flex; align-items: center; cursor: pointer;">
         <input type="checkbox" id="useAI" checked style="width: auto; margin-right: 8px;" />
@@ -119,6 +121,12 @@
     let ws = null;
     // Keep track of users for displaying names
     const users = {};
+    
+    // Voice recording state
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let isRecording = false;
+    let audioBlob = null;
 
     function renderStudentQuestions(questions) {
       const list = document.getElementById("studentQuestionsList");
@@ -419,28 +427,168 @@
       return date.toLocaleString();
     }
 
+    // Voice recording button handler
+    document.getElementById("voiceRecordBtn").onclick = async () => {
+      const btn = document.getElementById("voiceRecordBtn");
+      const statusEl = document.getElementById("voiceStatus");
+      
+      if (isRecording) {
+        // Stop recording
+        mediaRecorder.stop();
+        isRecording = false;
+        btn.textContent = "🎤 Voice";
+        statusEl.textContent = "Processing...";
+        statusEl.style.color = "#666";
+      } else {
+        // Start recording - discard any previous recording
+        audioChunks = [];
+        audioBlob = null;
+        statusEl.textContent = "";
+        
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          mediaRecorder = new MediaRecorder(stream);
+          
+          mediaRecorder.ondataavailable = (event) => {
+            audioChunks.push(event.data);
+          };
+          
+          mediaRecorder.onstop = () => {
+            audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+            statusEl.textContent = "✓ Voice question ready";
+            statusEl.style.color = "#22c55e";
+            // Stop all tracks to release microphone
+            stream.getTracks().forEach(track => track.stop());
+          };
+          
+          mediaRecorder.start();
+          isRecording = true;
+          btn.textContent = "⏹ Stop Recording";
+          statusEl.textContent = "Recording...";
+          statusEl.style.color = "#dc2626";
+        } catch (err) {
+          console.error("Failed to access microphone:", err);
+          statusEl.textContent = "❌ Microphone access denied";
+          statusEl.style.color = "#dc2626";
+        }
+      }
+    };
+
     document.getElementById("createClassBtn").onclick = async () => {
-      const name = document.getElementById("className").value.trim();
-      const tname = document.getElementById("teacherName").value.trim();
-      const res = await api("/v1/classes", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name, teacher_name: tname})});
-      classId = res.class_id; teacherId = res.teacher_id;
-      document.getElementById("classInfo").textContent = `Class ID: ${classId}  ·  Join code: ${res.join_code}`;
-      connectWS();
-      loadStudentQuestions();
-      document.getElementById("sendQBtn").disabled = false;
+      const btn = document.getElementById("createClassBtn");
+      
+      if (btn.textContent === "Create class") {
+        // Create a new class
+        const name = document.getElementById("className").value.trim();
+        const tname = document.getElementById("teacherName").value.trim();
+        
+        if (!name || !tname) {
+          alert("Please enter both class name and your name");
+          return;
+        }
+        
+        const res = await api("/v1/classes", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name, teacher_name: tname})});
+        classId = res.class_id; 
+        teacherId = res.teacher_id;
+        document.getElementById("classInfo").textContent = `Class ID: ${classId}  ·  Join code: ${res.join_code}`;
+        connectWS();
+        loadStudentQuestions();
+        document.getElementById("sendQBtn").disabled = false;
+        document.getElementById("closeQBtn").disabled = false;
+        
+        // Change button to "Close class"
+        btn.textContent = "Close class";
+        
+        // Disable input fields while class is active
+        document.getElementById("className").disabled = true;
+        document.getElementById("teacherName").disabled = true;
+      } else {
+        // Close the current class
+        if (ws) {
+          ws.close();
+          ws = null;
+        }
+        
+        // Reset UI
+        classId = null;
+        teacherId = null;
+        activeQ = null;
+        document.getElementById("classInfo").textContent = "";
+        document.getElementById("liveStatus").textContent = "";
+        document.getElementById("sendQBtn").disabled = true;
+        document.getElementById("closeQBtn").disabled = true;
+        
+        // Reset student questions list
+        document.getElementById("studentQuestionsList").innerHTML = '<div class="muted" style="text-align:center; padding:20px;">No questions yet</div>';
+        
+        // Clear MCQ results
+        document.getElementById("results").innerHTML = "";
+        document.getElementById("totals").textContent = "";
+        document.getElementById("mcqDetails").style.display = "none";
+        document.getElementById("mcqDetails").innerHTML = '<div class="h">Individual Responses</div><div id="mcqIndividual"></div>';
+        
+        // Clear short answer results
+        document.getElementById("shortList").innerHTML = "";
+        
+        // Change button back to "Create class"
+        btn.textContent = "Create class";
+        
+        // Re-enable input fields
+        document.getElementById("className").disabled = false;
+        document.getElementById("teacherName").disabled = false;
+        document.getElementById("className").value = "";
+        document.getElementById("teacherName").value = "";
+      }
     };
 
     document.getElementById("sendQBtn").onclick = async () => {
       const type = document.getElementById("qType").value;
-      const text = document.getElementById("qText").value.trim();
-      const choices = document.getElementById("qChoices").value.split(",").map(s=>s.trim()).filter(Boolean);
       const useAI = document.getElementById("useAI").checked;
-      const res = await api(`/v1/classes/${classId}/questions`, {
-        method: "POST",
-        headers: {"Content-Type":"application/json", "X-User-Id": teacherId},
-        body: JSON.stringify({type, text, choices, use_ai: useAI}),
-      });
-      if (res.error) alert(res.error);
+      const statusEl = document.getElementById("voiceStatus");
+      
+      // Check if we have voice data or text
+      if (audioBlob) {
+        // Send voice data
+        const formData = new FormData();
+        formData.append("audio", audioBlob, "question.webm");
+        formData.append("type", type);
+        formData.append("use_ai", useAI);
+        const choices = document.getElementById("qChoices").value.split(",").map(s=>s.trim()).filter(Boolean);
+        if (choices.length > 0) {
+          formData.append("choices", JSON.stringify(choices));
+        }
+        
+        try {
+          const response = await fetch(`/v1/classes/${classId}/questions/voice`, {
+            method: "POST",
+            headers: {"X-User-Id": teacherId},
+            body: formData,
+          });
+          const res = await response.json();
+          if (res.error) {
+            alert(res.error);
+          } else {
+            // Clear voice data after successful send
+            audioBlob = null;
+            audioChunks = [];
+            statusEl.textContent = "";
+            document.getElementById("voiceRecordBtn").textContent = "🎤 Voice";
+          }
+        } catch (err) {
+          console.error("Failed to send voice question:", err);
+          alert("Failed to send voice question");
+        }
+      } else {
+        // Send text data (original behavior)
+        const text = document.getElementById("qText").value.trim();
+        const choices = document.getElementById("qChoices").value.split(",").map(s=>s.trim()).filter(Boolean);
+        const res = await api(`/v1/classes/${classId}/questions`, {
+          method: "POST",
+          headers: {"Content-Type":"application/json", "X-User-Id": teacherId},
+          body: JSON.stringify({type, text, choices, use_ai: useAI}),
+        });
+        if (res.error) alert(res.error);
+      }
     };
 
     document.getElementById("closeQBtn").onclick = async () => {
