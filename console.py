@@ -6,6 +6,13 @@ import textwrap
 import cmd
 import sys
 import readline  # For command history
+import subprocess
+import os
+import platform
+import warnings
+
+# Suppress OpenSSL warning
+warnings.filterwarnings('ignore', message='urllib3 v2 only supports OpenSSL 1.1.1+')
 
 BASE_URL = "http://127.0.0.1:8000"
 
@@ -144,6 +151,11 @@ def view_question(q_id):
         print(f"ID: {question['id']} [{status}]")
         print(f"Type: {question['type'].upper()}")
         print(f"Text: {question['text']}")
+        
+        # Show audio info if available
+        if question.get("audio_path"):
+            audio_filename = question["audio_path"].split('/')[-1]
+            print(f"🎤 Voice Recording: {audio_filename}")
         if question["type"] == "mcq":
             print("\nResults:")
             for choice, count in results["counts"].items():
@@ -251,6 +263,12 @@ def list_student_questions(class_id=None):
             print(f"\n{status_symbol} Question ID: {sq['id']} [{sq['status'].upper()}]")
             print(f"Student: {sq['user_name']} ({sq['user_id']})")
             print(f"Asked: {format_timestamp(sq['created_at'])}")
+            
+            # Show audio info if available
+            if sq.get("audio_path"):
+                audio_filename = sq["audio_path"].split('/')[-1]
+                print(f"🎤 Voice Recording: {audio_filename}")
+            
             wrapped_text = textwrap.fill(sq['text'], width=76, initial_indent="  ", subsequent_indent="  ")
             print(f"Question:\n{wrapped_text}")
             print("-" * 80)
@@ -258,6 +276,81 @@ def list_student_questions(class_id=None):
         print(f"\nTotal: {len(questions)} student questions")
     except Exception as e:
         print(f"Error listing student questions: {e}")
+
+def play_audio(filename):
+    """Play an audio file from the server"""
+    temp_path = None
+    try:
+        # Download the audio file
+        response = requests.get(f"{BASE_URL}/v1/audio/{filename}")
+        if response.status_code == 404:
+            print(f"Audio file not found: {filename}")
+            return
+        if response.status_code != 200:
+            print(f"Error fetching audio: {response.status_code}")
+            return
+        
+        # Save to temporary file
+        temp_path = f"/tmp/{filename}"
+        with open(temp_path, "wb") as f:
+            f.write(response.content)
+        
+        print(f"Playing: {filename}")
+        print(f"Audio file saved to: {temp_path}")
+        
+        # Play based on platform
+        system = platform.system()
+        if system == "Darwin":  # macOS
+            # Try ffplay first (best for WebM)
+            try:
+                result = subprocess.run(["ffplay", "-nodisp", "-autoexit", temp_path], 
+                                      capture_output=True, timeout=60)
+                if result.returncode == 0:
+                    return
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass
+            
+            # Try opening with default application (usually QuickTime or browser)
+            try:
+                subprocess.run(["open", temp_path], check=True)
+                print("Opening with default application...")
+                return
+            except subprocess.CalledProcessError:
+                pass
+            
+            # If nothing worked, suggest alternatives
+            print(f"Could not play automatically.")
+            print(f"File saved to: {temp_path}")
+            print("\nTo play the audio, try one of these:")
+            print(f"  1. Install ffmpeg: brew install ffmpeg")
+            print(f"  2. Open in browser: open {temp_path}")
+            print(f"  3. Open with VLC: open -a VLC {temp_path}")
+        elif system == "Linux":
+            # Try different players in order of preference
+            players = ["ffplay", "mpv", "vlc", "paplay", "aplay"]
+            for player in players:
+                try:
+                    if player == "ffplay":
+                        subprocess.run([player, "-nodisp", "-autoexit", temp_path], check=True, timeout=60)
+                    else:
+                        subprocess.run([player, temp_path], check=True, timeout=60)
+                    break
+                except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
+                    continue
+            else:
+                print(f"No audio player found. File saved to: {temp_path}")
+                print("Install ffmpeg: sudo apt-get install ffmpeg")
+                print("Or install mpv: sudo apt-get install mpv")
+        elif system == "Windows":
+            subprocess.run(["start", temp_path], shell=True)
+        else:
+            print(f"Unsupported platform. File saved to: {temp_path}")
+        
+    except Exception as e:
+        print(f"Error playing audio: {e}")
+        if temp_path:
+            print(f"File is available at: {temp_path}")
+        print("You can play it manually with a media player that supports WebM format")
 
 class QAConsole(cmd.Cmd):
     intro = 'Welcome to the Class Q&A Console. Type help or ? to list commands.\n'
@@ -340,6 +433,21 @@ class QAConsole(cmd.Cmd):
                 i += 1
 
         search_answers(q_id, student_name, min_time, max_time)
+
+    def do_play(self, arg):
+        """Play an audio recording.
+        Usage: play FILENAME
+        Example: play question_abc123_1699747200.webm
+        
+        You can get the filename from the 'view' or 'squestions' commands.
+        """
+        if not arg:
+            print("Please provide an audio filename")
+            print("Usage: play FILENAME")
+            print("Example: play question_abc123_1699747200.webm")
+            return
+        
+        play_audio(arg.strip())
 
     def do_quit(self, arg):
         """Exit the console"""

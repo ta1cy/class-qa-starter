@@ -46,6 +46,7 @@ class Question(Base):
     choices = Column(Text)  # JSON string for MCQ choices
     is_active = Column(Boolean, default=True)
     created_at = Column(Float, nullable=False)  # Unix timestamp
+    audio_path = Column(String)  # Path to original audio file (if voice question)
     
     # Relationships
     answers = relationship("Answer", back_populates="question")
@@ -58,6 +59,7 @@ class Answer(Base):
     user_id = Column(String, ForeignKey("users.id"), nullable=False)
     payload = Column(Text, nullable=False)  # Answer text or MCQ choice
     answered_at = Column(Float, nullable=False)  # Unix timestamp
+    audio_path = Column(String)  # Path to original audio file (if voice answer)
     
     # Relationships
     question = relationship("Question", back_populates="answers")
@@ -72,6 +74,7 @@ class StudentQuestion(Base):
     text = Column(Text, nullable=False)
     status = Column(String, default="pending")  # 'pending', 'answered', 'dismissed'
     created_at = Column(Float, nullable=False)  # Unix timestamp
+    audio_path = Column(String)  # Path to original audio file (if voice question)
 
 # Create all tables
 Base.metadata.create_all(bind=engine)

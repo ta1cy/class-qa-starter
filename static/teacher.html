@@ -226,12 +226,72 @@
         timeDiv.textContent = formatTime(q.created_at);
         timeDiv.style.pointerEvents = "none";
         
+        // Add voice indicator if audio is available
+        if (q.audio_path) {
+          const voiceIndicator = document.createElement("span");
+          voiceIndicator.textContent = "🎤";
+          voiceIndicator.style.cursor = "pointer";
+          voiceIndicator.style.fontSize = "20px";
+          voiceIndicator.style.marginLeft = "8px";
+          voiceIndicator.style.pointerEvents = "auto";
+          voiceIndicator.title = "Click to play voice recording";
+          voiceIndicator.onclick = (e) => {
+            e.stopPropagation(); // Don't trigger the mark-as-handled click
+            playStudentQuestionAudio(q.audio_path);
+          };
+          timeDiv.appendChild(voiceIndicator);
+        }
+        
         contentWrap.appendChild(textDiv);
         contentWrap.appendChild(timeDiv);
         
         item.appendChild(nameDiv);
         item.appendChild(contentWrap);
         list.appendChild(item);
+      });
+    }
+
+    function playStudentQuestionAudio(audioPath) {
+      // Extract filename from path
+      const filename = audioPath.split('/').pop();
+      const audioUrl = `/v1/audio/${filename}`;
+      
+      // Create or reuse audio element
+      let audioPlayer = document.getElementById('studentQuestionAudioPlayer');
+      if (!audioPlayer) {
+        audioPlayer = document.createElement('audio');
+        audioPlayer.id = 'studentQuestionAudioPlayer';
+        audioPlayer.controls = false;
+        document.body.appendChild(audioPlayer);
+      }
+      
+      // Play the audio
+      audioPlayer.src = audioUrl;
+      audioPlayer.play().catch(err => {
+        console.error("Failed to play audio:", err);
+        alert("Failed to play audio. Please check if the audio file exists.");
+      });
+    }
+
+    function playAnswerAudio(audioPath) {
+      // Extract filename from path
+      const filename = audioPath.split('/').pop();
+      const audioUrl = `/v1/audio/${filename}`;
+      
+      // Create or reuse audio element
+      let audioPlayer = document.getElementById('answerAudioPlayer');
+      if (!audioPlayer) {
+        audioPlayer = document.createElement('audio');
+        audioPlayer.id = 'answerAudioPlayer';
+        audioPlayer.controls = false;
+        document.body.appendChild(audioPlayer);
+      }
+      
+      // Play the audio
+      audioPlayer.src = audioUrl;
+      audioPlayer.play().catch(err => {
+        console.error("Failed to play audio:", err);
+        alert("Failed to play audio. Please check if the audio file exists.");
       });
     }
 
@@ -332,6 +392,21 @@
                 const duration = answer.answered_at - activeQ.created_at;
                 durationDiv.textContent = formatDuration(duration);
                 
+                // Add voice indicator if audio is available
+                if (answer.audio_path) {
+                  const voiceIndicator = document.createElement("span");
+                  voiceIndicator.textContent = "🎤";
+                  voiceIndicator.style.cursor = "pointer";
+                  voiceIndicator.style.fontSize = "20px";
+                  voiceIndicator.style.marginLeft = "8px";
+                  voiceIndicator.title = "Click to play voice recording";
+                  voiceIndicator.onclick = (e) => {
+                    e.stopPropagation();
+                    playAnswerAudio(answer.audio_path);
+                  };
+                  durationDiv.appendChild(voiceIndicator);
+                }
+                
                 const contentWrap = document.createElement("div");
                 contentWrap.className = "answer-content";
                 contentWrap.appendChild(answerDiv);
@@ -410,6 +485,21 @@
         durationDiv.className = "answer-duration";
         const duration = answer.answered_at - activeQ.created_at;
         durationDiv.textContent = formatDuration(duration);
+        
+        // Add voice indicator if audio is available
+        if (answer.audio_path) {
+          const voiceIndicator = document.createElement("span");
+          voiceIndicator.textContent = "🎤";
+          voiceIndicator.style.cursor = "pointer";
+          voiceIndicator.style.fontSize = "20px";
+          voiceIndicator.style.marginLeft = "8px";
+          voiceIndicator.title = "Click to play voice recording";
+          voiceIndicator.onclick = (e) => {
+            e.stopPropagation();
+            playAnswerAudio(answer.audio_path);
+          };
+          durationDiv.appendChild(voiceIndicator);
+        }
         
         const contentWrap = document.createElement("div");
         contentWrap.className = "answer-content";

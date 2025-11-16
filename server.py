@@ -3,7 +3,7 @@
 # Open: http://127.0.0.1:8000/static/teacher.html  and  http://127.0.0.1:8000/static/student.html
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, Depends
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, validator
@@ -31,6 +31,10 @@ app = FastAPI(title="Class Q&A Starter")
 # OpenAI Configuration - set OPENAI_API_KEY environment variable or in .env file
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+
+# Audio storage directory
+AUDIO_STORAGE_DIR = "audio_storage"
+os.makedirs(AUDIO_STORAGE_DIR, exist_ok=True)
 
 app.add_middleware(
     CORSMiddleware,
@@ -381,9 +385,10 @@ async def create_question_from_voice(
 ):
     """
     Create a question from voice audio.
-    1. Transcribe audio to text using Whisper
-    2. Optionally formalize with ChatGPT
-    3. Create question and broadcast to students
+    1. Save original audio file
+    2. Transcribe audio to text using Whisper
+    3. Optionally formalize with ChatGPT
+    4. Create question and broadcast to students
     """
     # Check if class exists
     class_ = db.query(Class).filter(Class.id == class_id).first()
@@ -396,14 +401,25 @@ async def create_question_from_voice(
     if not teacher:
         return JSONResponse({"error": "teacher auth required via X-User-Id"}, status_code=401)
     
-    # Save audio to temporary file
+    # Generate unique question ID
+    q_id = str(uuid.uuid4())[:8]
+    
+    # Save audio to permanent storage
+    audio_filename = f"question_{q_id}_{int(time.time())}.webm"
+    audio_path = os.path.join(AUDIO_STORAGE_DIR, audio_filename)
     temp_audio_path = None
+    
     try:
-        # Create temporary file
+        # Read audio content
+        content = await audio.read()
+        
+        # Save to permanent storage
+        with open(audio_path, "wb") as f:
+            f.write(content)
+        
+        # Create temporary file for transcription
         with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_audio:
             temp_audio_path = temp_audio.name
-            # Write uploaded audio to temp file
-            content = await audio.read()
             temp_audio.write(content)
         
         # Transcribe audio to text
@@ -411,6 +427,9 @@ async def create_question_from_voice(
         
         # Check if transcription failed
         if transcribed_text.startswith("[Audio transcription"):
+            # Delete saved audio if transcription fails
+            if os.path.exists(audio_path):
+                os.unlink(audio_path)
             return JSONResponse({"error": transcribed_text}, status_code=500)
         
         # Formalize text if AI is enabled
@@ -430,8 +449,7 @@ async def create_question_from_voice(
             except:
                 choices_list = [c.strip() for c in choices.split(",") if c.strip()]
         
-        # Create question
-        q_id = str(uuid.uuid4())[:8]
+        # Create question with audio path
         question = Question(
             id=q_id,
             class_id=class_id,
@@ -440,7 +458,8 @@ async def create_question_from_voice(
             text=formatted_text,
             choices=json.dumps(choices_list) if choices_list else None,
             is_active=True,
-            created_at=time.time()
+            created_at=time.time(),
+            audio_path=audio_path  # Store audio file path
         )
         db.add(question)
         db.commit()
@@ -455,19 +474,20 @@ async def create_question_from_voice(
             "text": question.text,
             "choices": json.loads(cast(str, question.choices)) if question.choices is not None else [],
             "is_active": question.is_active,
-            "created_at": question.created_at
+            "created_at": question.created_at,
+            "audio_path": question.audio_path
         }
         
         # Broadcast to room
         await broadcast_async(class_id, "question:new", q)
         log_event(
             "QUESTION:VOICE",
-            f"Teacher '{teacher.name}' ({teacher_id}) asked [{type}] via voice in class {class_id} q_id={q_id}: '{_preview(formatted_text)}'",
+            f"Teacher '{teacher.name}' ({teacher_id}) asked [{type}] via voice in class {class_id} q_id={q_id}: '{_preview(formatted_text)}' (audio saved: {audio_filename})",
         )
         return q
         
     finally:
-        # Clean up temporary file
+        # Clean up temporary file (keep permanent file)
         if temp_audio_path and os.path.exists(temp_audio_path):
             try:
                 os.unlink(temp_audio_path)
@@ -535,20 +555,30 @@ async def submit_voice_answer(
     use_ai: bool = Form(True),
     db: Session = Depends(get_db)
 ):
-    """Submit an answer via voice recording"""
+    """Submit an answer via voice recording and save original audio"""
     question = db.query(Question).filter(Question.id == q_id).first()
     if not question:
         return JSONResponse({"error": "question not found"}, status_code=404)
     if question.is_active is False:
         return JSONResponse({"error": "question closed"}, status_code=400)
     
-    # Save audio to temporary file
+    # Generate unique answer ID for filename
+    answer_id = int(time.time() * 1000)  # millisecond timestamp
+    audio_filename = f"answer_{q_id}_{user_id}_{answer_id}.webm"
+    audio_path = os.path.join(AUDIO_STORAGE_DIR, audio_filename)
     temp_audio_path = None
+    
     try:
-        # Create temporary file
+        # Read audio content
+        content = await audio.read()
+        
+        # Save to permanent storage
+        with open(audio_path, "wb") as f:
+            f.write(content)
+        
+        # Create temporary file for transcription
         with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_audio:
             temp_audio_path = temp_audio.name
-            content = await audio.read()
             temp_audio.write(content)
         
         # Transcribe audio to text
@@ -556,6 +586,9 @@ async def submit_voice_answer(
         
         # Check if transcription failed
         if transcribed_text.startswith("[Audio transcription"):
+            # Delete saved audio if transcription fails
+            if os.path.exists(audio_path):
+                os.unlink(audio_path)
             return JSONResponse({"error": transcribed_text}, status_code=500)
         
         # Formalize answer if AI enabled and it's a short answer question
@@ -567,12 +600,13 @@ async def submit_voice_answer(
                 log_event("AI:ERROR", f"Answer formalization failed: {e}, using transcribed text")
                 formatted_answer = transcribed_text
         
-        # Save answer
+        # Save answer with audio path
         answer = Answer(
             question_id=q_id,
             user_id=user_id,
             payload=formatted_answer,
-            answered_at=time.time()
+            answered_at=time.time(),
+            audio_path=audio_path  # Store audio file path
         )
         db.add(answer)
         db.commit()
@@ -594,16 +628,17 @@ async def submit_voice_answer(
         uname = user.name if user else user_id
         log_event(
             "ANSWER:VOICE",
-            f"Student '{uname}' ({user_id}) answered q_id={q_id} via voice with '{_preview(formatted_answer)}'",
+            f"Student '{uname}' ({user_id}) answered q_id={q_id} via voice with '{_preview(formatted_answer)}' (audio saved: {audio_filename})",
         )
         
         return {
             "ok": True,
-            "processed_answer": formatted_answer
+            "processed_answer": formatted_answer,
+            "audio_path": audio_path
         }
         
     finally:
-        # Clean up temporary file
+        # Clean up temporary file (keep permanent file)
         if temp_audio_path and os.path.exists(temp_audio_path):
             try:
                 os.unlink(temp_audio_path)
@@ -691,19 +726,29 @@ async def ask_question_voice(
     use_ai: bool = Form(True),
     db: Session = Depends(get_db)
 ):
-    """Student asks a question to the teacher via voice"""
+    """Student asks a question to the teacher via voice and saves original audio"""
     # Verify class exists
     class_ = db.query(Class).filter(Class.id == class_id).first()
     if not class_:
         return JSONResponse({"error": "class not found"}, status_code=404)
     
-    # Save audio to temporary file
+    # Generate unique filename for audio
+    sq_id_temp = int(time.time() * 1000)  # millisecond timestamp
+    audio_filename = f"student_question_{class_id}_{user_id}_{sq_id_temp}.webm"
+    audio_path = os.path.join(AUDIO_STORAGE_DIR, audio_filename)
     temp_audio_path = None
+    
     try:
-        # Create temporary file
+        # Read audio content
+        content = await audio.read()
+        
+        # Save to permanent storage
+        with open(audio_path, "wb") as f:
+            f.write(content)
+        
+        # Create temporary file for transcription
         with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_audio:
             temp_audio_path = temp_audio.name
-            content = await audio.read()
             temp_audio.write(content)
         
         # Transcribe audio to text
@@ -711,6 +756,9 @@ async def ask_question_voice(
         
         # Check if transcription failed
         if transcribed_text.startswith("[Audio transcription"):
+            # Delete saved audio if transcription fails
+            if os.path.exists(audio_path):
+                os.unlink(audio_path)
             return JSONResponse({"error": transcribed_text}, status_code=500)
         
         # Formalize question text if AI enabled
@@ -722,13 +770,14 @@ async def ask_question_voice(
                 log_event("AI:ERROR", f"Student voice question formalization failed: {e}, using transcribed text")
                 formatted_text = transcribed_text
         
-        # Create student question
+        # Create student question with audio path
         sq = StudentQuestion(
             class_id=class_id,
             user_id=user_id,
             text=formatted_text,
             status="pending",
-            created_at=time.time()
+            created_at=time.time(),
+            audio_path=audio_path  # Store audio file path
         )
         db.add(sq)
         db.commit()
@@ -745,18 +794,20 @@ async def ask_question_voice(
             "user_name": user_name,
             "text": sq.text,
             "status": sq.status,
-            "created_at": sq.created_at
+            "created_at": sq.created_at,
+            "audio_path": sq.audio_path
         })
         
-        log_event("STUDENT:VOICE_QUESTION", f"Student '{user_name}' ({user_id}) asked via voice in class {class_id}: '{_preview(formatted_text)}'")
+        log_event("STUDENT:VOICE_QUESTION", f"Student '{user_name}' ({user_id}) asked via voice in class {class_id}: '{_preview(formatted_text)}' (audio saved: {audio_filename})")
         return {
             "ok": True,
             "question_id": sq.id,
-            "processed_question": formatted_text
+            "processed_question": formatted_text,
+            "audio_path": audio_path
         }
         
     finally:
-        # Clean up temporary file
+        # Clean up temporary file (keep permanent file)
         if temp_audio_path and os.path.exists(temp_audio_path):
             try:
                 os.unlink(temp_audio_path)
@@ -782,7 +833,8 @@ async def get_student_questions(class_id: str, db: Session = Depends(get_db)):
             "user_name": user.name if user else "Anonymous",
             "text": sq.text,
             "status": sq.status,
-            "created_at": sq.created_at
+            "created_at": sq.created_at,
+            "audio_path": sq.audio_path  # Include audio path
         })
     
     return result
@@ -895,6 +947,7 @@ async def list_class_questions(class_id: str, db: Session = Depends(get_db)):
             "choices": json.loads(cast(str, q.choices)) if q.choices is not None else [],
             "is_active": q.is_active,
             "created_at": q.created_at,
+            "audio_path": q.audio_path
         }
         for q in questions
     ]
@@ -921,7 +974,8 @@ async def list_questions(db: Session = Depends(get_db)):
         "text": q.text,
         "choices": json.loads(cast(str, q.choices)) if q.choices is not None else [],
         "is_active": q.is_active,
-        "created_at": q.created_at
+        "created_at": q.created_at,
+        "audio_path": q.audio_path
     } for q in questions]
 @app.get("/v1/questions/{q_id}")
 async def get_question(q_id: str, db: Session = Depends(get_db)):
@@ -937,7 +991,8 @@ async def get_question(q_id: str, db: Session = Depends(get_db)):
         "text": question.text,
         "choices": json.loads(cast(str, question.choices)) if question.choices is not None else [],
         "is_active": question.is_active,
-        "created_at": question.created_at
+        "created_at": question.created_at,
+        "audio_path": question.audio_path
     }
 @app.get("/v1/questions/{q_id}/results")
 async def get_results(q_id: str, db: Session = Depends(get_db)):
@@ -969,6 +1024,7 @@ async def get_results(q_id: str, db: Session = Depends(get_db)):
                 "user_name": (u.name if u else None),
                 "payload": a.payload,
                 "answered_at": a.answered_at,
+                "audio_path": a.audio_path
             })
         return {"type": "mcq", "counts": counts, "samples": samples, "total": total}
     else:
@@ -981,6 +1037,7 @@ async def get_results(q_id: str, db: Session = Depends(get_db)):
                 "user_name": (u.name if u else None),
                 "payload": a.payload,
                 "answered_at": a.answered_at,
+                "audio_path": a.audio_path
             })
         return {"type": "short", "samples": answer_data, "total": total}
 
@@ -1001,6 +1058,21 @@ async def ws_endpoint(websocket: WebSocket, class_id: str):
             ws_rooms[class_id].remove(websocket)
         except ValueError:
             pass
+
+# ----------------- Audio file serving -----------------
+@app.get("/v1/audio/{filename}")
+async def get_audio(filename: str):
+    """Serve audio files for playback"""
+    audio_path = os.path.join(AUDIO_STORAGE_DIR, filename)
+    
+    if not os.path.exists(audio_path):
+        return JSONResponse({"error": "audio file not found"}, status_code=404)
+    
+    # Security: Ensure the path doesn't go outside audio_storage directory
+    if not os.path.abspath(audio_path).startswith(os.path.abspath(AUDIO_STORAGE_DIR)):
+        return JSONResponse({"error": "invalid path"}, status_code=403)
+    
+    return FileResponse(audio_path, media_type="audio/webm")
 
 if __name__ == "__main__":
     import uvicorn
