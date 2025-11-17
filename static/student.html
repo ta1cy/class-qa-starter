@@ -4,66 +4,418 @@
   <meta charset="UTF-8" />
   <title>Student – Class Q&A</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
-    .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
-    input, button, textarea, select { font-size: 16px; padding: 8px; margin: 4px 0; width: 100%; }
-    .pill { display: inline-block; padding: 6px 10px; border-radius: 999px; background: #f2f2f2; margin-right: 8px; }
-    .choice { border: 1px solid #bbb; border-radius: 10px; padding: 10px; margin: 6px 0; cursor: pointer; }
-    .choice:hover { background: #f7f7f7; }
-    .muted { color: #666; font-size: 14px; }
-    .h { font-weight: 700; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    
+    body { 
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      min-height: 100vh;
+      padding: 24px;
+    }
+    
+    .container {
+      max-width: 800px;
+      margin: 0 auto;
+    }
+    
+    .header {
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      border-radius: 20px;
+      padding: 32px;
+      margin-bottom: 24px;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+    }
+    
+    .header h1 {
+      font-size: 32px;
+      font-weight: 700;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 8px;
+    }
+    
+    .header .subtitle {
+      color: #666;
+      font-size: 16px;
+    }
+    
+    .card { 
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      border-radius: 20px;
+      padding: 28px;
+      margin-bottom: 24px;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+      transition: transform 0.3s ease, box-shadow 0.3s ease;
+    }
+    
+    .card:hover {
+      transform: translateY(-4px);
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.15);
+    }
+    
+    .card-title {
+      font-size: 20px;
+      font-weight: 700;
+      margin-bottom: 20px;
+      color: #1a202c;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    
+    .card-title::before {
+      content: '';
+      width: 4px;
+      height: 24px;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      border-radius: 2px;
+    }
+    
+    .form-group {
+      margin-bottom: 16px;
+    }
+    
+    .form-label {
+      display: block;
+      font-weight: 600;
+      font-size: 14px;
+      color: #4a5568;
+      margin-bottom: 8px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    
+    input, select, textarea {
+      font-family: 'Inter', sans-serif;
+      font-size: 16px;
+      padding: 14px 16px;
+      width: 100%;
+      border: 2px solid #e2e8f0;
+      border-radius: 12px;
+      transition: all 0.3s ease;
+      background: white;
+      margin: 4px 0;
+    }
+    
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: #667eea;
+      box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+    }
+    
+    button {
+      font-family: 'Inter', sans-serif;
+      font-size: 16px;
+      font-weight: 600;
+      padding: 14px 28px;
+      border: none;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: all 0.3s ease;
+      width: 100%;
+      position: relative;
+      overflow: hidden;
+      margin: 4px 0;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
+    }
+    
+    button::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(135deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0) 100%);
+      opacity: 0;
+      transition: opacity 0.3s ease;
+    }
+    
+    button:hover::before {
+      opacity: 1;
+    }
+    
+    button:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(102, 126, 234, 0.6);
+    }
+    
+    button#voiceAnswerBtn, button#voiceQuestionBtn {
+      background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
+      box-shadow: 0 4px 15px rgba(250, 112, 154, 0.4);
+    }
+    
+    button#voiceAnswerBtn:hover, button#voiceQuestionBtn:hover {
+      box-shadow: 0 6px 20px rgba(250, 112, 154, 0.6);
+    }
+    
+    .choice {
+      border: 2px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 16px;
+      margin: 12px 0;
+      cursor: pointer;
+      background: white;
+      transition: all 0.3s ease;
+      font-weight: 500;
+      color: #2d3748;
+    }
+    
+    .choice:hover {
+      background: #f7fafc;
+      border-color: #667eea;
+      transform: translateX(4px);
+      box-shadow: 0 4px 12px rgba(102, 126, 234, 0.15);
+    }
+    
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      font-size: 14px;
+      font-weight: 600;
+      margin-right: 12px;
+      box-shadow: 0 2px 8px rgba(102, 126, 234, 0.3);
+    }
+    
+    .muted {
+      color: #718096;
+      font-size: 14px;
+      margin-top: 8px;
+    }
+    
+    .h {
+      font-weight: 700;
+      color: #1a202c;
+      font-size: 18px;
+      margin-bottom: 12px;
+    }
+    
+    #qText {
+      font-weight: 700;
+      font-size: 20px;
+      color: #1a202c;
+      margin-bottom: 20px;
+      line-height: 1.5;
+    }
+    
+    label[style*="display: inline-flex"] {
+      display: flex !important;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      padding: 12px;
+      background: #f7fafc;
+      border-radius: 12px;
+      margin: 12px 0;
+      transition: background 0.3s ease;
+    }
+    
+    label[style*="display: inline-flex"]:hover {
+      background: #edf2f7;
+    }
+    
+    input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      cursor: pointer;
+      accent-color: #667eea;
+    }
+    
+    /* Custom scrollbar */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    
+    ::-webkit-scrollbar-track {
+      background: #f7fafc;
+      border-radius: 10px;
+    }
+    
+    ::-webkit-scrollbar-thumb {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      border-radius: 10px;
+    }
+    
+    ::-webkit-scrollbar-thumb:hover {
+      background: linear-gradient(135deg, #764ba2 0%, #667eea 100%);
+    }
+    
+    .waiting-state {
+      text-align: center;
+      padding: 40px 20px;
+      color: #718096;
+    }
+    
+    .waiting-state svg {
+      width: 64px;
+      height: 64px;
+      margin-bottom: 16px;
+      opacity: 0.5;
+    }
+    
+    .info-badge {
+      display: inline-block;
+      background: linear-gradient(135deg, rgba(102, 126, 234, 0.1) 0%, rgba(118, 75, 162, 0.1) 100%);
+      border: 2px solid rgba(102, 126, 234, 0.3);
+      color: #667eea;
+      padding: 8px 16px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      margin: 4px 8px 4px 0;
+    }
+    
+    .clear-recording-btn {
+      background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+      box-shadow: 0 4px 15px rgba(239, 68, 68, 0.4);
+      padding: 10px 20px;
+      font-size: 14px;
+      margin-top: 8px;
+    }
+    
+    .clear-recording-btn:hover {
+      box-shadow: 0 6px 20px rgba(239, 68, 68, 0.6);
+    }
+    
+    .connection-status {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      z-index: 1000;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      backdrop-filter: blur(10px);
+    }
+    
+    .connection-status.connected {
+      background: rgba(34, 197, 94, 0.9);
+      color: white;
+    }
+    
+    .connection-status.disconnected {
+      background: rgba(239, 68, 68, 0.9);
+      color: white;
+      display: flex;
+    }
+    
+    .connection-status.reconnecting {
+      background: rgba(251, 146, 60, 0.9);
+      color: white;
+      display: flex;
+    }
+    
+    @media (max-width: 768px) {
+      body { padding: 16px; }
+      .header { padding: 24px; }
+      .header h1 { font-size: 24px; }
+      .header .subtitle { font-size: 14px; }
+      .card { padding: 20px; }
+      .card-title { font-size: 18px; }
+      button { font-size: 15px; padding: 12px 20px; }
+      input, select, textarea { font-size: 15px; padding: 12px; }
+      #qText { font-size: 18px; }
+      .connection-status { top: 10px; right: 10px; font-size: 11px; }
+    }
   </style>
 </head>
 <body>
-  <h1>Student</h1>
-
-  <div class="card">
-    <label class="h">Join class</label>
-    <input id="classId" placeholder="Class ID" />
-    <input id="name" placeholder="Your name" />
-    <input id="sid" placeholder="Student ID (optional)" />
-    <button id="joinBtn">Join</button>
-    <div id="joinInfo" class="muted"></div>
+  <div class="connection-status" id="connectionStatus">
+    <span id="connectionText">Disconnected</span>
   </div>
+  
+  <div class="container">
+    <div class="header">
+      <h1>🎓 Student</h1>
+      <div class="subtitle">Join your class and participate in Q&A</div>
+    </div>
 
-  <div class="card" id="liveQ" style="display:none;">
-    <div id="qText" style="font-weight:700;"></div>
-    <div id="mcqWrap"></div>
-    <div id="shortWrap" style="display:none;">
-      <textarea id="shortAns" rows="3" placeholder="Type your answer…"></textarea>
-      <button id="voiceAnswerBtn">🎤 Voice Answer</button>
-      <span id="voiceAnswerStatus" style="font-size: 14px; color: #666; display: block; margin: 4px 0;"></span>
+    <div class="card">
+      <div class="card-title">Join Class</div>
+      <div class="form-group">
+        <input id="classId" placeholder="Class ID" />
+      </div>
+      <div class="form-group">
+        <input id="name" placeholder="Your name" />
+      </div>
+      <div class="form-group">
+        <input id="sid" placeholder="Student ID (optional)" />
+      </div>
+      <button id="joinBtn">Join</button>
+      <div id="joinInfo" class="muted"></div>
+      <div id="classInfo" style="margin-top: 16px; display: none;"></div>
+    </div>
+
+    <div class="card" id="liveQ" style="display:none;">
+      <div class="card-title">Answer Question</div>
+      <div class="waiting-state" id="waitingState">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+        </svg>
+        <div style="font-size: 18px; font-weight: 600; margin-bottom: 8px;">Waiting for question...</div>
+        <div style="font-size: 14px;">The teacher will send a question soon</div>
+      </div>
+      <div id="questionContent" style="display:none;">
+        <div id="qText"></div>
+        <div id="mcqWrap"></div>
+        <div id="shortWrap" style="display:none;">
+          <textarea id="shortAns" rows="3" placeholder="Type your answer…"></textarea>
+          <button id="voiceAnswerBtn">🎤 Voice Answer</button>
+          <button id="clearAnswerRecordingBtn" class="clear-recording-btn" style="display:none;">🗑️ Clear Recording</button>
+          <span id="voiceAnswerStatus" style="font-size: 14px; color: #666; display: block; margin: 4px 0;"></span>
+          <div style="margin: 8px 0;">
+            <label style="display: inline-flex; align-items: center; cursor: pointer;">
+              <input type="checkbox" id="useAI" checked style="width: auto; margin-right: 8px;" />
+              <span>Use AI to formalize and translate answer</span>
+            </label>
+          </div>
+          <button id="submitShort">Submit answer</button>
+        </div>
+        <div id="status" class="muted"></div>
+      </div>
+    </div>
+
+    <div class="card" id="askQuestionCard" style="display:none;">
+      <div class="card-title">Ask Teacher a Question</div>
+      <textarea id="studentQuestion" rows="2" placeholder="Type your question…"></textarea>
+      <button id="voiceQuestionBtn">🎤 Voice Question</button>
+      <button id="clearQuestionRecordingBtn" class="clear-recording-btn" style="display:none;">🗑️ Clear Recording</button>
+      <span id="voiceQuestionStatus" style="font-size: 14px; color: #666; display: block; margin: 4px 0;"></span>
       <div style="margin: 8px 0;">
         <label style="display: inline-flex; align-items: center; cursor: pointer;">
-          <input type="checkbox" id="useAI" checked style="width: auto; margin-right: 8px;" />
-          <span>Use AI to formalize and translate answer</span>
+          <input type="checkbox" id="useAiAskQuestion" checked style="width: auto; margin-right: 8px;" />
+          <span>Use AI to formalize and improve question</span>
         </label>
       </div>
-      <button id="submitShort">Submit answer</button>
+      <button id="askQuestionBtn">Send Question</button>
+      <div id="askStatus" class="muted"></div>
     </div>
-    <div id="status" class="muted"></div>
-  </div>
-
-  <div class="card" id="askQuestionCard" style="display:none;">
-    <div style="font-weight:700; margin-bottom:8px;">Ask Teacher a Question</div>
-    <textarea id="studentQuestion" rows="2" placeholder="Type your question…"></textarea>
-    <button id="voiceQuestionBtn">🎤 Voice Question</button>
-    <span id="voiceQuestionStatus" style="font-size: 14px; color: #666; display: block; margin: 4px 0;"></span>
-    <div style="margin: 8px 0;">
-      <label style="display: inline-flex; align-items: center; cursor: pointer;">
-        <input type="checkbox" id="useAiAskQuestion" checked style="width: auto; margin-right: 8px;" />
-        <span>Use AI to formalize and improve question</span>
-      </label>
-    </div>
-    <button id="askQuestionBtn">Send Question</button>
-    <div id="askStatus" class="muted"></div>
   </div>
 
   <script>
     const api = (path, opts={}) => fetch(path, opts).then(r => r.json());
 
     let classId=null, userId=null, ws=null, activeQ=null;
+    let reconnectAttempts = 0;
+    let maxReconnectAttempts = 5;
+    let reconnectTimeout = null;
     
     // Voice recording state for answers
     let answerMediaRecorder = null;
@@ -77,13 +429,65 @@
     let isQuestionRecording = false;
     let questionAudioBlob = null;
 
+    function updateConnectionStatus(status) {
+      const statusEl = document.getElementById('connectionStatus');
+      const textEl = document.getElementById('connectionText');
+      statusEl.className = 'connection-status ' + status;
+      
+      if (status === 'connected') {
+        textEl.textContent = '● Connected';
+        setTimeout(() => {
+          statusEl.style.display = 'none';
+        }, 2000);
+      } else if (status === 'disconnected') {
+        textEl.textContent = '● Disconnected';
+      } else if (status === 'reconnecting') {
+        textEl.textContent = '● Reconnecting...';
+      }
+    }
+
     function connectWS() {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        return;
+      }
+      
       ws = new WebSocket(`ws://${location.host}/ws/${classId}`);
+      
+      ws.onopen = () => {
+        reconnectAttempts = 0;
+        updateConnectionStatus('connected');
+      };
+      
+      ws.onclose = () => {
+        updateConnectionStatus('disconnected');
+        
+        // Attempt to reconnect
+        if (reconnectAttempts < maxReconnectAttempts) {
+          reconnectAttempts++;
+          updateConnectionStatus('reconnecting');
+          
+          const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
+          reconnectTimeout = setTimeout(() => {
+            console.log(`Reconnecting... Attempt ${reconnectAttempts}`);
+            connectWS();
+          }, delay);
+        } else {
+          alert('Connection lost. Please refresh the page to reconnect.');
+        }
+      };
+      
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
+        updateConnectionStatus('disconnected');
+      };
+      
       ws.onmessage = (ev) => {
         const {event, data} = JSON.parse(ev.data);
         if (event === "question:new") {
           activeQ = data;
           document.getElementById("liveQ").style.display = "block";
+          document.getElementById("waitingState").style.display = "none";
+          document.getElementById("questionContent").style.display = "block";
           document.getElementById("qText").textContent = data.text;
           const wrap = document.getElementById("mcqWrap");
           wrap.innerHTML = "";
@@ -105,8 +509,76 @@
         } else if (event === "question:closed") {
           if (data.q_id === activeQ?.id) {
             document.getElementById("status").textContent = "This question is closed.";
+            document.getElementById("waitingState").style.display = "block";
+            document.getElementById("questionContent").style.display = "none";
             activeQ = null;
           }
+        } else if (event === "class:closed") {
+          // Teacher has closed the class - reset to initial state
+          alert("The teacher has closed this class session. Thank you for participating!");
+          
+          // Close WebSocket
+          if (ws) {
+            ws.close();
+            ws = null;
+          }
+          if (reconnectTimeout) {
+            clearTimeout(reconnectTimeout);
+          }
+          
+          // Reset state variables
+          classId = null;
+          userId = null;
+          activeQ = null;
+          
+          // Hide all session cards
+          document.getElementById("liveQ").style.display = "none";
+          document.getElementById("askQuestionCard").style.display = "none";
+          
+          // Reset join info
+          document.getElementById("joinInfo").textContent = "";
+          document.getElementById("classInfo").style.display = "none";
+          document.getElementById("classInfo").innerHTML = "";
+          
+          // Clear form fields
+          document.getElementById("classId").value = "";
+          document.getElementById("classId").disabled = false;
+          document.getElementById("name").disabled = false;
+          document.getElementById("sid").disabled = false;
+          document.getElementById("joinBtn").disabled = false;
+          
+          // Reset join button to "Join"
+          const joinBtn = document.getElementById("joinBtn");
+          joinBtn.textContent = "Join";
+          joinBtn.style.background = "linear-gradient(135deg, #667eea 0%, #764ba2 100%)";
+          joinBtn.style.boxShadow = "0 4px 15px rgba(102, 126, 234, 0.4)";
+          
+          // Clear any status messages
+          document.getElementById("status").textContent = "";
+          document.getElementById("askStatus").textContent = "";
+          
+          // Reset question content
+          document.getElementById("waitingState").style.display = "block";
+          document.getElementById("questionContent").style.display = "none";
+          document.getElementById("qText").textContent = "";
+          document.getElementById("mcqWrap").innerHTML = "";
+          document.getElementById("shortAns").value = "";
+          document.getElementById("studentQuestion").value = "";
+          
+          // Clear voice recordings
+          answerAudioBlob = null;
+          answerAudioChunks = [];
+          questionAudioBlob = null;
+          questionAudioChunks = [];
+          document.getElementById("voiceAnswerStatus").textContent = "";
+          document.getElementById("voiceQuestionStatus").textContent = "";
+          document.getElementById("clearAnswerRecordingBtn").style.display = "none";
+          document.getElementById("clearQuestionRecordingBtn").style.display = "none";
+          document.getElementById("voiceAnswerBtn").textContent = "🎤 Voice Answer";
+          document.getElementById("voiceQuestionBtn").textContent = "🎤 Voice Question";
+          
+          // Hide connection status
+          document.getElementById("connectionStatus").style.display = "none";
         }
       };
     }
@@ -131,10 +603,22 @@
       }
     }
 
+    // Clear answer recording
+    document.getElementById("clearAnswerRecordingBtn").onclick = () => {
+      answerAudioBlob = null;
+      answerAudioChunks = [];
+      document.getElementById("voiceAnswerStatus").textContent = "";
+      document.getElementById("clearAnswerRecordingBtn").style.display = "none";
+      document.getElementById("voiceAnswerBtn").textContent = "🎤 Voice Answer";
+      document.getElementById("submitShort").disabled = false;
+    };
+    
     // Voice recording for answers
     document.getElementById("voiceAnswerBtn").onclick = async () => {
       const btn = document.getElementById("voiceAnswerBtn");
       const statusEl = document.getElementById("voiceAnswerStatus");
+      const clearBtn = document.getElementById("clearAnswerRecordingBtn");
+      const submitBtn = document.getElementById("submitShort");
       
       if (isAnswerRecording) {
         // Stop recording
@@ -143,6 +627,7 @@
         btn.textContent = "🎤 Voice Answer";
         statusEl.textContent = "Processing...";
         statusEl.style.color = "#666";
+        submitBtn.disabled = false;
       } else {
         // Start recording - discard any previous recording
         answerAudioChunks = [];
@@ -161,6 +646,7 @@
             answerAudioBlob = new Blob(answerAudioChunks, { type: 'audio/webm' });
             statusEl.textContent = "✓ Voice answer ready";
             statusEl.style.color = "#22c55e";
+            clearBtn.style.display = "block";
             // Stop all tracks to release microphone
             stream.getTracks().forEach(track => track.stop());
           };
@@ -170,6 +656,7 @@
           btn.textContent = "⏹ Stop Recording";
           statusEl.textContent = "Recording...";
           statusEl.style.color = "#dc2626";
+          submitBtn.disabled = true;
         } catch (err) {
           console.error("Failed to access microphone:", err);
           statusEl.textContent = "❌ Microphone access denied";
@@ -210,6 +697,7 @@
             answerAudioBlob = null;
             answerAudioChunks = [];
             statusEl.textContent = "";
+            document.getElementById("clearAnswerRecordingBtn").style.display = "none";
             document.getElementById("voiceAnswerBtn").textContent = "🎤 Voice Answer";
           }
         } catch (err) {
@@ -223,10 +711,22 @@
       }
     };
 
+    // Clear question recording
+    document.getElementById("clearQuestionRecordingBtn").onclick = () => {
+      questionAudioBlob = null;
+      questionAudioChunks = [];
+      document.getElementById("voiceQuestionStatus").textContent = "";
+      document.getElementById("clearQuestionRecordingBtn").style.display = "none";
+      document.getElementById("voiceQuestionBtn").textContent = "🎤 Voice Question";
+      document.getElementById("askQuestionBtn").disabled = false;
+    };
+    
     // Voice recording for questions
     document.getElementById("voiceQuestionBtn").onclick = async () => {
       const btn = document.getElementById("voiceQuestionBtn");
       const statusEl = document.getElementById("voiceQuestionStatus");
+      const clearBtn = document.getElementById("clearQuestionRecordingBtn");
+      const submitBtn = document.getElementById("askQuestionBtn");
       
       if (isQuestionRecording) {
         // Stop recording
@@ -235,6 +735,7 @@
         btn.textContent = "🎤 Voice Question";
         statusEl.textContent = "Processing...";
         statusEl.style.color = "#666";
+        submitBtn.disabled = false;
       } else {
         // Start recording - discard any previous recording
         questionAudioChunks = [];
@@ -253,6 +754,7 @@
             questionAudioBlob = new Blob(questionAudioChunks, { type: 'audio/webm' });
             statusEl.textContent = "✓ Voice question ready";
             statusEl.style.color = "#22c55e";
+            clearBtn.style.display = "block";
             // Stop all tracks to release microphone
             stream.getTracks().forEach(track => track.stop());
           };
@@ -262,6 +764,7 @@
           btn.textContent = "⏹ Stop Recording";
           statusEl.textContent = "Recording...";
           statusEl.style.color = "#dc2626";
+          submitBtn.disabled = true;
         } catch (err) {
           console.error("Failed to access microphone:", err);
           statusEl.textContent = "❌ Microphone access denied";
@@ -301,6 +804,7 @@
             questionAudioBlob = null;
             questionAudioChunks = [];
             voiceStatusEl.textContent = "";
+            document.getElementById("clearQuestionRecordingBtn").style.display = "none";
             document.getElementById("voiceQuestionBtn").textContent = "🎤 Voice Question";
             
             setTimeout(() => {
@@ -340,19 +844,128 @@
     };
 
     document.getElementById("joinBtn").onclick = async () => {
-      classId = document.getElementById("classId").value.trim();
-      const name = document.getElementById("name").value.trim();
-      const student_id = document.getElementById("sid").value.trim();
-      const res = await api(`/v1/classes/${classId}/join`, {
-        method: "POST",
-        headers: {"Content-Type":"application/json"},
-        body: JSON.stringify({name, student_id})
-      });
-      if (res.error) { alert(res.error); return; }
-      userId = res.user_id;
-      document.getElementById("joinInfo").textContent = `Joined. Your user_id = ${userId}`;
-      document.getElementById("askQuestionCard").style.display = "block";
-      connectWS();
+      const btn = document.getElementById("joinBtn");
+      
+      if (btn.textContent === "Join") {
+        // Join class logic
+        const inputClassId = document.getElementById("classId").value.trim();
+        const name = document.getElementById("name").value.trim();
+        const student_id = document.getElementById("sid").value.trim();
+        
+        if (!inputClassId || !name) {
+          alert("Please enter class ID and your name");
+          return;
+        }
+        
+        const res = await api(`/v1/classes/${inputClassId}/join`, {
+          method: "POST",
+          headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({name, student_id})
+        });
+        if (res.error) { alert(res.error); return; }
+        
+        // Use the actual class_id returned from the server
+        classId = res.class_id;
+        userId = res.user_id;
+        document.getElementById("joinInfo").textContent = `✓ Successfully joined!`;
+        
+        // Fetch and display class info using the actual class_id
+        try {
+          const classInfo = await api(`/v1/classes/${classId}`);
+          const infoDiv = document.getElementById("classInfo");
+          infoDiv.style.display = "block";
+          infoDiv.innerHTML = `
+            <div class="info-badge">📚 ${classInfo.name || 'Class'}</div>
+            <div class="info-badge">👨‍🏫 ${classInfo.teacher_name || 'Teacher'}</div>
+            <div class="info-badge">👥 ${classInfo.student_count || 0} students</div>
+          `;
+        } catch (err) {
+          console.error('Failed to fetch class info:', err);
+        }
+        
+        // Show session cards
+        document.getElementById("askQuestionCard").style.display = "block";
+        document.getElementById("liveQ").style.display = "block";
+        
+        // Disable form fields and change button to "Leave"
+        document.getElementById("classId").disabled = true;
+        document.getElementById("name").disabled = true;
+        document.getElementById("sid").disabled = true;
+        btn.textContent = "Leave";
+        btn.style.background = "linear-gradient(135deg, #ef4444 0%, #dc2626 100%)";
+        
+        connectWS();
+      } else {
+        // Leave class logic
+        try {
+          // Call leave API to update server-side student count
+          await api(`/v1/classes/${classId}/leave`, {
+            method: "POST",
+            headers: {"X-User-Id": userId}
+          });
+        } catch (err) {
+          console.error("Failed to leave class:", err);
+        }
+        
+        if (ws) {
+          ws.close();
+          ws = null;
+        }
+        if (reconnectTimeout) {
+          clearTimeout(reconnectTimeout);
+        }
+        
+        // Reset state variables
+        classId = null;
+        userId = null;
+        activeQ = null;
+        
+        // Hide all session cards
+        document.getElementById("liveQ").style.display = "none";
+        document.getElementById("askQuestionCard").style.display = "none";
+        
+        // Reset join info
+        document.getElementById("joinInfo").textContent = "";
+        document.getElementById("classInfo").style.display = "none";
+        document.getElementById("classInfo").innerHTML = "";
+        
+        // Clear form fields and re-enable
+        document.getElementById("classId").value = "";
+        document.getElementById("classId").disabled = false;
+        document.getElementById("name").disabled = false;
+        document.getElementById("sid").disabled = false;
+        
+        // Clear any status messages
+        document.getElementById("status").textContent = "";
+        document.getElementById("askStatus").textContent = "";
+        
+        // Reset question content
+        document.getElementById("waitingState").style.display = "block";
+        document.getElementById("questionContent").style.display = "none";
+        document.getElementById("qText").textContent = "";
+        document.getElementById("mcqWrap").innerHTML = "";
+        document.getElementById("shortAns").value = "";
+        document.getElementById("studentQuestion").value = "";
+        
+        // Clear voice recordings
+        answerAudioBlob = null;
+        answerAudioChunks = [];
+        questionAudioBlob = null;
+        questionAudioChunks = [];
+        document.getElementById("voiceAnswerStatus").textContent = "";
+        document.getElementById("voiceQuestionStatus").textContent = "";
+        document.getElementById("clearAnswerRecordingBtn").style.display = "none";
+        document.getElementById("clearQuestionRecordingBtn").style.display = "none";
+        document.getElementById("voiceAnswerBtn").textContent = "🎤 Voice Answer";
+        document.getElementById("voiceQuestionBtn").textContent = "🎤 Voice Question";
+        
+        // Hide connection status
+        document.getElementById("connectionStatus").style.display = "none";
+        
+        // Change button back to "Join"
+        btn.textContent = "Join";
+        btn.style.background = "linear-gradient(135deg, #667eea 0%, #764ba2 100%)";
+      }
     };
   </script>
 </body>

@@ -279,13 +279,18 @@ async def create_class(body: CreateClassIn, db: Session = Depends(get_db)):
     return {"class_id": class_id, "join_code": join_code, "teacher_id": teacher_id}
 @app.post("/v1/classes/{class_id}/join")
 async def join_class(class_id: str, body: JoinClassIn, db: Session = Depends(get_db)):
-    # Check if class exists
-    class_ = db.query(Class).filter(Class.id == class_id).first()
+    # Check if class exists by ID or join code
+    class_ = db.query(Class).filter(
+        (Class.id == class_id) | (Class.join_code == class_id)
+    ).first()
     if not class_:
         return JSONResponse({"error": "class not found"}, status_code=404)
     # Validate class_id presence
     if not class_id or not class_id.strip():
         return JSONResponse({"error": "class_id is required"}, status_code=400)
+    
+    # Use the actual class ID from the database
+    actual_class_id = class_.id
     
     # Create student user
     user_id = str(uuid.uuid4())
@@ -299,7 +304,7 @@ async def join_class(class_id: str, body: JoinClassIn, db: Session = Depends(get
     
     # Create enrollment
     enrollment = Enrollment(
-        class_id=class_id,
+        class_id=actual_class_id,
         user_id=user_id
     )
     db.add(enrollment)
@@ -313,7 +318,69 @@ async def join_class(class_id: str, body: JoinClassIn, db: Session = Depends(get
     else:
         msg = f"Student '{display_name}' ({user_id}) joined class_id={class_id}"
     log_event("CLASS:JOIN", msg)
-    return {"user_id": user_id, "class_id": class_id}
+    
+    # Broadcast student joined event
+    student_count = (
+        db.query(Enrollment)
+        .join(User, Enrollment.user_id == User.id)
+        .filter(Enrollment.class_id == actual_class_id, User.role == "student")
+        .count()
+    )
+    log_event("STUDENT:COUNT", f"Broadcasting student joined. Class {actual_class_id} now has {student_count} students")
+    await broadcast_async(actual_class_id, "student:joined", {"student_count": student_count, "student_name": display_name})
+    
+    return {"user_id": user_id, "class_id": actual_class_id}
+
+@app.post("/v1/classes/{class_id}/leave")
+async def leave_class(class_id: str, request: Request, db: Session = Depends(get_db)):
+    # Check if class exists by ID or join code
+    class_ = db.query(Class).filter(
+        (Class.id == class_id) | (Class.join_code == class_id)
+    ).first()
+    if not class_:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    
+    # Use the actual class ID from the database
+    actual_class_id = class_.id
+    
+    # Get user_id from header
+    user_id = request.headers.get("x-user-id", "")
+    if not user_id:
+        return JSONResponse({"error": "user_id required in X-User-Id header"}, status_code=400)
+    
+    # Find and delete the enrollment
+    enrollment = db.query(Enrollment).filter(
+        Enrollment.class_id == actual_class_id,
+        Enrollment.user_id == user_id
+    ).first()
+    
+    if not enrollment:
+        return JSONResponse({"error": "enrollment not found"}, status_code=404)
+    
+    # Get user name for logging
+    user = db.query(User).filter(User.id == user_id).first()
+    user_name = user.name if user else "Unknown"
+    
+    # Delete enrollment
+    db.delete(enrollment)
+    db.commit()
+    
+    # Get updated student count
+    student_count = (
+        db.query(Enrollment)
+        .join(User, Enrollment.user_id == User.id)
+        .filter(Enrollment.class_id == actual_class_id, User.role == "student")
+        .count()
+    )
+    
+    log_event("CLASS:LEAVE", f"Student '{user_name}' ({user_id}) left class_id={actual_class_id}")
+    log_event("STUDENT:COUNT", f"Broadcasting student left. Class {actual_class_id} now has {student_count} students")
+    
+    # Broadcast updated student count
+    await broadcast_async(actual_class_id, "student:left", {"student_count": student_count, "student_name": user_name})
+    
+    return {"ok": True, "message": "Left class successfully", "student_count": student_count}
+
 @app.post("/v1/classes/{class_id}/questions")
 async def create_question(class_id: str, body: CreateQuestionIn, request: Request, db: Session = Depends(get_db)):
     # Check if class exists
@@ -534,6 +601,10 @@ async def submit_answer(q_id: str, body: SubmitAnswerIn, db: Session = Depends(g
             if a.payload in counts:
                 counts[a.payload] += 1
         await broadcast_async(str(question.class_id), "results:update", {"q_id": q_id, "counts": counts})
+    else:
+        # For short answer questions, also broadcast update to trigger real-time display
+        answers = db.query(Answer).filter(Answer.question_id == q_id).all()
+        await broadcast_async(str(question.class_id), "results:update", {"q_id": q_id, "counts": {"total": len(answers)}})
     # log answer (try to resolve student name if possible)
     user = db.query(User).filter(User.id == body.user_id).first()
     uname = user.name if user else body.user_id
@@ -622,6 +693,10 @@ async def submit_voice_answer(
                 if a.payload in counts:
                     counts[a.payload] += 1
             await broadcast_async(str(question.class_id), "results:update", {"q_id": q_id, "counts": counts})
+        else:
+            # For short answer questions, also broadcast update to trigger real-time display
+            answers = db.query(Answer).filter(Answer.question_id == q_id).all()
+            await broadcast_async(str(question.class_id), "results:update", {"q_id": q_id, "counts": {"total": len(answers)}})
         
         # Log answer
         user = db.query(User).filter(User.id == user_id).first()
@@ -888,7 +963,10 @@ async def list_classes(db: Session = Depends(get_db)):
     return out
 @app.get("/v1/classes/{class_id}")
 async def get_class(class_id: str, db: Session = Depends(get_db)):
-    c = db.query(Class).filter(Class.id == class_id).first()
+    # Check if class exists by ID or join code
+    c = db.query(Class).filter(
+        (Class.id == class_id) | (Class.join_code == class_id)
+    ).first()
     if not c:
         return JSONResponse({"error": "class not found"}, status_code=404)
     teacher = db.query(User).filter(User.id == c.teacher_id).first()
@@ -898,6 +976,7 @@ async def get_class(class_id: str, db: Session = Depends(get_db)):
         .filter(Enrollment.class_id == c.id, User.role == "student")
         .count()
     )
+    log_event("CLASS:INFO", f"Class {class_id} info requested. Student count: {student_count}")
     question_count = db.query(Question).filter(Question.class_id == c.id).count()
     answer_count = (
         db.query(Answer)
@@ -909,7 +988,9 @@ async def get_class(class_id: str, db: Session = Depends(get_db)):
         "id": c.id,
         "name": c.name,
         "join_code": c.join_code,
+        "teacher_name": teacher.name if teacher else "Unknown",
         "teacher": {"id": teacher.id, "name": teacher.name} if teacher else None,
+        "student_count": student_count,
         "counts": {
             "students": student_count,
             "questions": question_count,
@@ -918,19 +999,42 @@ async def get_class(class_id: str, db: Session = Depends(get_db)):
     }
 @app.get("/v1/classes/{class_id}/students")
 async def list_class_students(class_id: str, db: Session = Depends(get_db)):
-    c = db.query(Class).filter(Class.id == class_id).first()
+    # Check if class exists by ID or join code
+    c = db.query(Class).filter(
+        (Class.id == class_id) | (Class.join_code == class_id)
+    ).first()
     if not c:
         return JSONResponse({"error": "class not found"}, status_code=404)
     enrolls = (
         db.query(Enrollment, User)
         .join(User, Enrollment.user_id == User.id)
-        .filter(Enrollment.class_id == class_id, User.role == "student")
+        .filter(Enrollment.class_id == c.id, User.role == "student")
         .all()
     )
     students = []
     for _, u in enrolls:
         students.append({"id": u.id, "name": u.name, "student_id": u.student_id})
     return students
+@app.post("/v1/classes/{class_id}/close")
+async def close_class(class_id: str, request: Request, db: Session = Depends(get_db)):
+    # Check if class exists by ID or join code
+    c = db.query(Class).filter(
+        (Class.id == class_id) | (Class.join_code == class_id)
+    ).first()
+    if not c:
+        return JSONResponse({"error": "class not found"}, status_code=404)
+    
+    # Verify teacher auth
+    teacher_id = request.headers.get("x-user-id", "")
+    if teacher_id != c.teacher_id:
+        return JSONResponse({"error": "unauthorized"}, status_code=403)
+    
+    # Broadcast class closed event to all connected students and teacher (use actual class ID)
+    await broadcast_async(c.id, "class:closed", {"message": "The teacher has closed this class session."})
+    
+    log_event("CLASS:CLOSE", f"Teacher {teacher_id} closed class {c.id}")
+    
+    return {"ok": True, "message": "Class closed and students notified"}
 @app.get("/v1/classes/{class_id}/questions")
 async def list_class_questions(class_id: str, db: Session = Depends(get_db)):
     c = db.query(Class).filter(Class.id == class_id).first()
@@ -1043,9 +1147,22 @@ async def get_results(q_id: str, db: Session = Depends(get_db)):
 
 # ----------------- WebSocket for realtime -----------------
 @app.websocket("/ws/{class_id}")
-async def ws_endpoint(websocket: WebSocket, class_id: str):
+async def ws_endpoint(websocket: WebSocket, class_id: str, db: Session = Depends(get_db)):
     await websocket.accept()
-    ws_rooms[class_id].append(websocket)
+    
+    # Normalize class_id to always use the full class ID
+    class_ = db.query(Class).filter(
+        (Class.id == class_id) | (Class.join_code == class_id)
+    ).first()
+    
+    if not class_:
+        await websocket.close(code=1008, reason="Class not found")
+        return
+    
+    # Use the actual class ID for the room
+    actual_class_id = class_.id
+    ws_rooms[actual_class_id].append(websocket)
+    
     try:
         while True:
             # Clients can send pings or ignore
@@ -1055,7 +1172,7 @@ async def ws_endpoint(websocket: WebSocket, class_id: str):
     finally:
         # prune
         try:
-            ws_rooms[class_id].remove(websocket)
+            ws_rooms[actual_class_id].remove(websocket)
         except ValueError:
             pass
 
