@@ -24,6 +24,9 @@ pip-delete-this-directory.txt
 *.db
 qa.db
 
+# Audio files (will be stored on server)
+audio_storage/*.webm
+
 # OS
 .DS_Store
 Thumbs.db
