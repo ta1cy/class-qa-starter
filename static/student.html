@@ -451,7 +451,8 @@
         return;
       }
       
-      ws = new WebSocket(`ws://${location.host}/ws/${classId}`);
+      const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${wsProtocol}//${location.host}/ws/${classId}`);
       
       ws.onopen = () => {
         reconnectAttempts = 0;

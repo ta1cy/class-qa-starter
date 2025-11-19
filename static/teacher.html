@@ -640,7 +640,8 @@
     function connectWS() {
       if (!classId) return;
       console.log("Connecting to WebSocket for class:", classId);
-      ws = new WebSocket(`ws://${location.host}/ws/${classId}`);
+      const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${wsProtocol}//${location.host}/ws/${classId}`);
       ws.onopen = () => {
         console.log("WebSocket connected successfully");
       };
