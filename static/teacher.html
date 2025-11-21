@@ -467,24 +467,22 @@
         return;
       }
       
-      console.log("=== Rendering", questions.length, "student questions ===");
+      console.log("=== Rendering", questions.length, "unique student questions ===");
       
       list.innerHTML = "";
       questions.forEach(q => {
-        console.log("Creating item for question ID:", q.id, "status:", q.status);
+        console.log("Creating item for question:", q.text, "votes:", q.votes, "status:", q.status);
         const item = document.createElement("div");
         item.className = "answer-item";
         item.style.backgroundColor = q.status === "pending" ? "#fff8e1" : "#e8e8e8";
         item.style.cursor = "pointer";
         item.style.transition = "background-color 0.3s ease";
-        item.setAttribute("data-question-id", q.id);
+        item.setAttribute("data-question-text", q.text);
         item.setAttribute("data-status", q.status);
-        
         // Add title tooltip
         if (q.status === "pending") {
           item.title = "Click to mark as handled";
         }
-        
         // Add hover effect for pending questions
         item.onmouseenter = () => {
           const currentStatus = item.getAttribute("data-status");
@@ -496,68 +494,50 @@
           const currentStatus = item.getAttribute("data-status");
           item.style.backgroundColor = currentStatus === "pending" ? "#fff8e1" : "#e8e8e8";
         };
-        
-        // Add click handler to mark as handled - using addEventListener instead
+        // Add click handler to mark as handled
         item.addEventListener("click", async (e) => {
-          console.log("=== CLICK EVENT FIRED ===");
-          console.log("Event target:", e.target);
-          console.log("Current target:", e.currentTarget);
-          
           const currentStatus = item.getAttribute("data-status");
-          console.log("=== Student Question Clicked ===");
-          console.log("Question ID:", q.id);
-          console.log("Current status from attribute:", currentStatus);
-          console.log("Current backgroundColor:", item.style.backgroundColor);
-          
           if (currentStatus === "pending") {
-            console.log("Status is pending, calling API...");
             try {
-              await api(`/v1/student-questions/${q.id}/status?status=handled`, {
+              await api(`/v1/classes/${classId}/student-questions/status?text=${encodeURIComponent(q.text)}&status=handled`, {
                 method: "PATCH"
               });
-              console.log("API call successful");
-              
               // Update UI immediately
               item.setAttribute("data-status", "handled");
               item.style.backgroundColor = "#e8e8e8";
               item.title = "";
               item.style.cursor = "default";
-              // Remove hover handlers after marking as handled
               item.onmouseenter = null;
               item.onmouseleave = null;
-              
-              console.log("UI updated - new backgroundColor:", item.style.backgroundColor);
-              console.log("New status attribute:", item.getAttribute("data-status"));
             } catch (err) {
               console.error("Failed to update question status:", err);
             }
-          } else {
-            console.log("Status is not pending, no action taken");
           }
         });
-        
-        console.log("Click handler attached to item");
-
-        
-        const nameDiv = document.createElement("div");
-        nameDiv.className = "student-name";
-        nameDiv.textContent = q.user_name;
-        nameDiv.style.pointerEvents = "none";
-        
-        const contentWrap = document.createElement("div");
-        contentWrap.className = "answer-content";
-        contentWrap.style.pointerEvents = "none";
-        
+        // Question text with vote badge
         const textDiv = document.createElement("div");
-        textDiv.className = "answer-text";
-        textDiv.textContent = q.text;
+        textDiv.style.display = "flex";
+        textDiv.style.alignItems = "center";
+        textDiv.style.gap = "12px";
+        textDiv.style.padding = "4px 0";
         textDiv.style.pointerEvents = "none";
-        
-        const timeDiv = document.createElement("div");
-        timeDiv.className = "answer-duration";
-        timeDiv.textContent = formatTime(q.created_at);
-        timeDiv.style.pointerEvents = "none";
-        
+        const questionText = document.createElement("span");
+        questionText.style.flex = "1";
+        questionText.style.fontSize = "16px";
+        questionText.style.color = "#1a202c";
+        questionText.textContent = q.text;
+        const voteBadge = document.createElement("span");
+        voteBadge.style.backgroundColor = "#667eea";
+        voteBadge.style.color = "white";
+        voteBadge.style.padding = "4px 12px";
+        voteBadge.style.borderRadius = "999px";
+        voteBadge.style.fontSize = "14px";
+        voteBadge.style.fontWeight = "600";
+        voteBadge.style.minWidth = "40px";
+        voteBadge.style.textAlign = "center";
+        voteBadge.textContent = q.votes > 1 ? `${q.votes} votes` : `${q.votes} vote`;
+        textDiv.appendChild(questionText);
+        textDiv.appendChild(voteBadge);
         // Add voice indicator if audio is available
         if (q.audio_path) {
           const voiceIndicator = document.createElement("span");
@@ -568,17 +548,12 @@
           voiceIndicator.style.pointerEvents = "auto";
           voiceIndicator.title = "Click to play voice recording";
           voiceIndicator.onclick = (e) => {
-            e.stopPropagation(); // Don't trigger the mark-as-handled click
+            e.stopPropagation();
             playStudentQuestionAudio(q.audio_path);
           };
-          timeDiv.appendChild(voiceIndicator);
+          textDiv.appendChild(voiceIndicator);
         }
-        
-        contentWrap.appendChild(textDiv);
-        contentWrap.appendChild(timeDiv);
-        
-        item.appendChild(nameDiv);
-        item.appendChild(contentWrap);
+        item.appendChild(textDiv);
         list.appendChild(item);
       });
     }
